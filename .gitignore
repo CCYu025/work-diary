@@ -25,3 +25,8 @@ Thumbs.db
 
 # Claude Code 本機設定
 .claude/
+
+# Apps Script 本機設定與 spike 量測輸出
+.clasp.json
+.clasprc.json
+spike/results/
