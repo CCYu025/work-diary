@@ -10,7 +10,10 @@
   - A 輪完成：TEST 後端已部署（ID 與網址只記在本機 `local/paths.md`），`npm run verify` 已建立。
   - 桌機實測（12-10）：S1 熱 p95 1.6 秒；S3 驗權杖 10–108 ms；S4 位元組一致，真實大小下伺服器讀 0.5–0.9 秒、寫約 2 秒；S5 五筆並發加重複 requestId 全對。
   - 教訓：第一版把所有請求包在鎖內、驗權杖走雲端硬碟，慢到 6–9 秒；改為「鎖只包寫入、權杖與去重存指令碼屬性、ID 快取」。
-  - 待做：Pages 上線 → iPhone 實測 S1、S2、S6、S7、S8；S10、S11；B 輪 S9、S13、S15；期末 L2。
+  - B 輪完成：CI、Pages（https://ccyu025.github.io/work-diary/ ，`m0/spike` 分支可部署）、S10 舊 App 能開雲端 data.json（雲端實測通過）、S11 清理與換日期（雲端實測通過）。草稿 PR #2。
+  - iPhone 實測連結放在使用者雲端硬碟 `TEST/`「iPhone 測試連結（M0 TEST）」。
+  - 待做：使用者 iPhone 實測 S1、S2、S6、S7、S8；C 輪 S9 週報、S13 觸發器、S15 Excel；期末 L2；顧問審查。
+  - 部署注意：clasp 推送時若只刪檔不改內容會被判定「已是最新」，要搭配 manifest 變更或重推再建版本；每次部署後用 `clasp pull --versionNumber` 確認版本內容。
 - 預覽第 1 輪（`preview/`）是本機版的三種版面方案，已被「啟動頁加手機優先」取代。顧問意見見 [`reviews/2026-12-10-預覽第1輪-顧問審查.md`](reviews/2026-12-10-預覽第1輪-顧問審查.md)，第 2 輪預覽要逐條修正。
 - repo：<https://github.com/CCYu025/work-diary>（公開）。Pages 用個人帳號，不另開組織（使用者 12-10）。
 
