@@ -1,0 +1,8 @@
+{
+  "name": "工作日誌 M0 TEST",
+  "short_name": "工作日誌 TEST",
+  "lang": "zh-Hant",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone"
+}
