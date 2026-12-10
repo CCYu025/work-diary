@@ -6,6 +6,7 @@ on:
     branches: [main, m0/spike]
     paths:
       - 'spike/web/**'
+      - '.github/workflows/pages.yml'
 
 permissions:
   contents: read
