@@ -29,7 +29,7 @@ function backend() {
   const error = (errorCode, action, fields) => assert.equal(call(action, fields).error?.code, errorCode);
   const seed = workspace => ok('seed', { workspace, text: fixture(workspace) });
   const append = (requestId, payload = {}) => ok('appendTestRecord', { workspace: 'production', requestId, payload: { date, ...payload } });
-  const upload = (name = 'camera.jpg') => ok('uploadPhoto', { date, name, base64, thumbBase64: base64 });
+  const upload = (name = 'camera.jpg', day = date) => ok('uploadPhoto', { date: day, name, base64, thumbBase64: base64 });
   const folder = (...parts) => parts.reduce((current, name) => current.getFoldersByName(name).next(), fakes.root);
   const production = () => JSON.parse(ok('readRaw', { workspace: 'production' }).text);
   return { ...fakes, gas, send, call, ok, error, seed, append, upload, folder, production, code, token, deviceId };
@@ -229,7 +229,7 @@ test('圖片超出 TEST 父層或捷徑時拒絕讀取，壞產線檔拒絕清�
   const { name } = b.upload();
   const dir = b.folder('production', '照片', '20260110');
   const file = dir.getFilesByName(name).next();
-  b.properties.delete('PHOTO_INDEX_REV');
+  b.properties.delete('PHOTO_INDEX_REV_202601');
   file.parents.push(b.outside);
   assert.equal(b.ok('getPhotos', { items: [{ date, name, kind: 'full' }] })[0].error.code, 'BAD_REQUEST');
   file.parents.pop();
@@ -261,7 +261,8 @@ function measured(b, action, request) {
   };
 }
 
-const photoIndex = b => JSON.parse(b.folder('system').getFilesByName('photo-index.json').next().getBlob().getDataAsString());
+const shardFile = (b, month) => b.folder('system', 'photo-index').getFilesByName(month + '.json').next();
+const photoIndex = (b, month = '202601') => JSON.parse(shardFile(b, month).getBlob().getDataAsString());
 const photoItem = (photo, kind = 'full') => ({ ...photo, kind });
 
 test('照片索引在上傳、換日期、刪除及真正清理後與 Drive 同步', () => {
@@ -277,16 +278,16 @@ test('照片索引在上傳、換日期、刪除及真正清理後與 Drive 同�
   assert.deepEqual(photoIndex(b), { [key]: entry });
   const duplicate = measured(b, 'uploadPhoto', { date, name: photo.name, base64, thumbBase64: base64 });
   assert.equal(duplicate.response.data.name, 'camera-1.jpg');
-  assert.equal(duplicate.drive.getFilesByName, 2);
+  assert.equal(duplicate.drive.getFilesByName, undefined);
   assert.equal(duplicate.drive.getParents, undefined);
   assert.equal(duplicate.locks, 1);
-  const toDate = '2026-01-11';
+  const toDate = '2026-02-01';
   const moved = b.ok('moveDate', { fromDate: date, toDate, name: photo.name });
   const newKey = moved.date + '/' + photo.name;
   assert.equal(photoIndex(b)[key], undefined);
-  assert.deepEqual(photoIndex(b)[newKey], entry);
+  assert.deepEqual(photoIndex(b, '202602')[newKey], entry);
   b.ok('deletePhoto', moved);
-  assert.equal(photoIndex(b)[newKey], undefined);
+  assert.deepEqual(photoIndex(b, '202602'), {});
 
   b.state.now += day;
   const orphan = duplicate.response.data;
@@ -335,7 +336,7 @@ test('getPhotos 隔離 HTTP 錯誤與無效的用戶端 fileId', () => {
 
   const tampered = photoIndex(b);
   tampered[second.date + '/' + second.name].full = outside.id;
-  b.folder('system').getFilesByName('photo-index.json').next().setContent(JSON.stringify(tampered));
+  shardFile(b, '202601').setContent(JSON.stringify(tampered));
   b.cache.clear();
   assert.equal(b.ok('getPhotos', { items: [photoItem(second)] })[0].base64, base64);
 });
@@ -379,7 +380,7 @@ test('索引寫入失敗後停用舊索引，下一次照片寫入按 Drive 重�
   const b = backend();
   b.seed('production');
   const photo = b.upload();
-  b.state.failWrite = name => name === 'photo-index.json';
+  b.state.failWrite = name => name === '202601.json';
   b.error('CORRUPT', 'deletePhoto', photo);
   assert.equal(b.ok('getPhotos', { items: [photoItem(photo)] })[0].error.code, 'NOT_FOUND');
   b.state.failWrite = () => false;
@@ -387,18 +388,150 @@ test('索引寫入失敗後停用舊索引，下一次照片寫入按 Drive 重�
   assert.deepEqual(Object.keys(photoIndex(b)), [newPhoto.date + '/' + newPhoto.name]);
 });
 
-test('索引超過 100 KB 時直接讀 Drive 且不把索引放入 ScriptCache', () => {
+test('分片超過 100 KB 時直接讀 Drive 且不把分片放入 ScriptCache', () => {
   const b = backend();
   const start = b.upload();
   const dir = b.folder('production', '照片', start.date);
   for (let i = 0; i < 160; i++) dir.createFile('相'.repeat(220) + i + '.jpg', 'legacy', 'image/jpeg');
   assert.equal(b.ok('rebuildPhotoIndex').count, 161);
-  const revision = b.properties.get('PHOTO_INDEX_REV');
-  assert.equal(b.cache.has('PHOTO:' + revision), false);
+  const revision = b.properties.get('PHOTO_INDEX_REV_202601');
+  assert.ok(revision);
+  assert.equal(b.cache.has('PHOTO:202601:' + revision), false);
   const probe = measured(b, 'getPhotos', { items: [photoItem(start, 'thumb')] });
   assert.deepEqual(probe.drive, { getFileById: 1, isTrashed: 1, getBlob: 1 });
   assert.deepEqual(counts(b, 'fetch'), { fetchAll: 1 });
   assert.equal(probe.response.data[0].base64, base64);
+});
+
+test('S6 上傳命中同月索引和日期資料夾 ID，兩份 JPEG 只送一次 fetchAll', t => {
+  const b = backend();
+  const original = b.upload('測試.jpg');
+  const fullBytes = Buffer.from([0xff, 0xd8, 0x80, 0xfe, 0xff, 0xd9]);
+  const thumbBytes = Buffer.from([0xff, 0xd8, 0x90, 0xf0, 0xff, 0xd9]);
+  Object.assign(b.state.costs, { getProperty: 2, fetchAll: 42, getFileById: 14, isTrashed: 2, setContent: 18 });
+  const probe = measured(b, 'uploadPhoto', {
+    date, name: original.name, base64: fullBytes.toString('base64'), thumbBase64: thumbBytes.toString('base64'),
+  });
+  const { data, timing } = probe.response;
+  assert.equal(data.name, '測試-1.jpg');
+  assert.deepEqual(probe.drive, { getFileById: 1, isTrashed: 1, setContent: 1 });
+  assert.deepEqual(counts(b, 'fetch'), { fetchAll: 1 });
+  assert.equal(b.state.calls.find(call => call.service === 'fetch').key, 2);
+  assert.ok(b.state.calls.filter(call => call.service === 'fetch').every(call => call.locked));
+  assert.equal(timing.folderMs, 4);
+  assert.equal(timing.uploadMs, 42);
+  assert.ok(timing.indexMs >= 34);
+  assert.equal(timing.driveWriteMs, 0);
+  const [full, thumb] = b.ok('getPhotos', { items: [photoItem(data), photoItem(data, 'thumb')] });
+  assert.equal(full.base64, fullBytes.toString('base64'));
+  assert.equal(thumb.base64, thumbBytes.toString('base64'));
+  t.diagnostic('1 warm photo upload: DriveApp=3 (getFileById, isTrashed, setContent), fetchAll=1 (2 multipart POSTs)');
+});
+
+test('原圖或縮圖哪一份失敗都會回收另一份，且維持原分片', () => {
+  for (const failedKind of ['full', 'thumb']) {
+    const b = backend();
+    const { date: compact } = b.upload();
+    const before = photoIndex(b);
+    const originalRevision = b.properties.get('PHOTO_INDEX_REV_202601');
+    b.state.uploadStatus = kind => kind === failedKind ? 403 : 200;
+    b.state.calls.length = 0;
+    b.error('PHOTO_UPLOAD', 'uploadPhoto', { date, name: 'partial.jpg', base64, thumbBase64: base64 });
+    assert.deepEqual(counts(b, 'fetch'), { fetchAll: 1 });
+    assert.equal(counts(b, 'drive').setTrashed, 1);
+    assert.equal(counts(b, 'drive').setContent, undefined);
+    const succeeded = b.folder('production', failedKind === 'full' ? '縮圖' : '照片', compact);
+    const failed = b.folder('production', failedKind === 'full' ? '照片' : '縮圖', compact);
+    assert.equal(succeeded.children.find(file => file.name === 'partial.jpg').trashed, true);
+    assert.equal(failed.children.find(file => file.name === 'partial.jpg'), undefined);
+    assert.deepEqual(photoIndex(b), before);
+    assert.equal(b.properties.get('PHOTO_INDEX_REV_202601'), originalRevision);
+  }
+});
+
+test('上傳回應遺失時只回收該批，且索引寫入失敗時也會回收新檔', () => {
+  const b = backend();
+  const existing = b.upload();
+  const before = photoIndex(b);
+  const upload = name => ({ date, name, base64, thumbBase64: base64 });
+  b.state.loseUploadResponse = true;
+  b.state.calls.length = 0;
+  b.error('PHOTO_UPLOAD', 'uploadPhoto', upload('lost.jpg'));
+  assert.deepEqual(b.state.calls.filter(call => call.service === 'fetch').map(call => call.key), [2, 1]);
+  assert.equal(counts(b, 'drive').setTrashed, 2);
+  b.state.loseUploadResponse = false;
+  b.state.failWrite = name => name === '202601.json';
+  b.error('CORRUPT', 'uploadPhoto', upload('index-failed.jpg'));
+  assert.deepEqual(photoIndex(b), before);
+  for (const kind of ['照片', '縮圖']) {
+    const dir = b.folder('production', kind, existing.date);
+    assert.deepEqual(dir.files().map(file => file.name), [existing.name]);
+    assert.deepEqual(dir.children.filter(file => file.trashed).map(file => file.name), ['lost.jpg', 'index-failed.jpg']);
+  }
+});
+
+test('不同月份各自快取，下載可跨月，上傳只寫當月分片', () => {
+  const b = backend();
+  const jan = b.upload('jan.jpg');
+  const feb = b.upload('feb.jpg', '2026-02-10');
+  const january = shardFile(b, '202601');
+  const february = shardFile(b, '202602');
+  const originalFeb = photoIndex(b, '202602');
+  const febRevision = b.properties.get('PHOTO_INDEX_REV_202602');
+  b.cache.clear();
+  const items = [photoItem(feb, 'thumb'), photoItem(jan), photoItem(feb)];
+  const cold = measured(b, 'getPhotos', { items });
+  assert.equal(cold.drive.getBlob, 2);
+  assert.deepEqual(b.state.calls.filter(call => call.method === 'getFileById').map(call => call.key),
+    [february.id, january.id]);
+  assert.deepEqual(cold.response.data, items.map(photo => ({ ...photo, base64 })));
+  assert.deepEqual(counts(b, 'fetch'), { fetchAll: 1 });
+  assert.deepEqual(measured(b, 'getPhotos', { items }).drive, {});
+
+  const write = measured(b, 'uploadPhoto', { date, name: 'later.jpg', base64, thumbBase64: base64 });
+  assert.equal(write.response.data.date, jan.date);
+  assert.deepEqual(b.state.calls.filter(call => call.method === 'getFileById').map(call => call.key), [january.id]);
+  assert.deepEqual(photoIndex(b, '202602'), originalFeb);
+  assert.equal(b.properties.get('PHOTO_INDEX_REV_202602'), febRevision);
+});
+
+test('月份分片已有其他日期時，仍掃描未建索引日期的舊照片並避開同名', () => {
+  const b = backend();
+  b.upload();
+  const day = '20260112';
+  const fullDir = b.folder('production', '照片').createFolder(day);
+  const thumbDir = b.folder('production', '縮圖').createFolder(day);
+  const full = fullDir.createFile('legacy.jpg', 'legacy full', 'image/jpeg');
+  const thumb = thumbDir.createFile('legacy.jpg', 'legacy thumb', 'image/jpeg');
+  const fresh = b.upload('legacy.jpg', day);
+  assert.deepEqual(fresh, { date: day, name: 'legacy-1.jpg' });
+  assert.deepEqual(photoIndex(b)[day + '/legacy.jpg'], { full: full.id, thumb: thumb.id, createdAt: full.createdAt });
+  assert.equal(b.properties.get('ID_production/照片/' + day), b.root.id + ':' + fullDir.id);
+  assert.equal(b.properties.get('ID_production/縮圖/' + day), b.root.id + ':' + thumbDir.id);
+});
+
+test('重建會由 Drive 照片遷移舊索引，所有分片寫好後才回收舊檔', () => {
+  const b = backend();
+  b.upload('jan.jpg');
+  b.upload('feb.jpg', '2026-02-10');
+  const originals = ['202601', '202602'].map(month => photoIndex(b, month));
+  for (const month of ['202601', '202602']) {
+    shardFile(b, month).setTrashed(true);
+    b.properties.delete('PHOTO_INDEX_REV_' + month);
+  }
+  const old = b.folder('system').createFile('photo-index.json',
+    JSON.stringify(Object.assign({}, ...originals)), 'application/json');
+  b.properties.set('PHOTO_INDEX_REV', 'legacy');
+  b.properties.set('ID_system/photo-index.json', b.root.id + ':' + old.id);
+  b.state.failWrite = name => name === '202602.json';
+  b.error('CORRUPT', 'rebuildPhotoIndex');
+  assert.equal(old.isTrashed(), false);
+  b.state.failWrite = () => false;
+  assert.deepEqual(b.ok('rebuildPhotoIndex'), { count: 2 });
+  assert.deepEqual(['202601', '202602'].map(month => photoIndex(b, month)), originals);
+  assert.equal(old.isTrashed(), true);
+  assert.equal(b.properties.has('PHOTO_INDEX_REV'), false);
+  assert.equal(b.properties.has('ID_system/photo-index.json'), false);
 });
 
 test('20 張命中索引的縮圖只用一次 fetchAll，不呼叫 DriveApp', t => {

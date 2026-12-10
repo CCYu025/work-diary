@@ -142,8 +142,8 @@ async function upload(send, date, name, { full, thumb }) {
   const [base64, thumbBase64] = await Promise.all([toBase64(full), toBase64(thumb)]);
   const result = await send({ action: 'uploadPhoto', date, name, base64, thumbBase64 });
   return {
-    ...checked(result), uploadMs: result.roundTripMs,
-    driveWriteMs: result.timing.driveWriteMs, indexMs: result.timing.indexMs,
+    ...checked(result), roundTripMs: result.roundTripMs,
+    folderMs: result.timing.folderMs, uploadMs: result.timing.uploadMs, indexMs: result.timing.indexMs,
   };
 }
 

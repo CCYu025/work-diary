@@ -30,7 +30,7 @@
 | S10 | 下載 TEST 的兩份 JSON，以舊 App 讀取函式與欄位規則驗證。 | 舊 App 讀得到兩份資料，位元組比對遵循 [格式說明](FORMAT.md)。 |
 | S11 | 執行下方的 TEST 桌機演練。本機測試另覆蓋 24 小時門檻、維護旗標及失敗時的回復。 | 保留一般及已刪除紀錄參照的照片，孤兒移進垃圾桶，換日期後的紀錄與照片位置一致。 |
 
-重測 S6／S7 前，依 [TEST 部署說明](gas/DEPLOY.md#照片索引) 重建既有照片索引。S6 顯示每張的 `driveWriteMs` 和 `indexMs`。S7 以四批並行讀取縮圖，結果列出各批的 `indexMs` 和 `fetchMs`，單張讀取失敗時仍儲存其餘成功的圖檔。
+重測 S6／S7 前，依 [TEST 部署說明](gas/DEPLOY.md#照片索引) 重建既有照片索引。S6 顯示每張的 `roundTripMs`、日期資料夾解析 `folderMs`、Drive 並行上傳 `uploadMs` 和分片索引 `indexMs`。桌機以 `roundTripMs` < 3 秒為目標，iPhone 4G 仍以壓縮與上傳合計 < 10 秒為準。S7 以四批並行讀取縮圖，結果列出各批的 `indexMs` 和 `fetchMs`，單張讀取失敗時仍儲存其餘成功的圖檔。
 
 S9 週報、S13 觸發器與 S15 Excel 由後續輪次量測。S12 已取消。
 

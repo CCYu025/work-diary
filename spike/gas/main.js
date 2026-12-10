@@ -492,9 +492,9 @@ function driveAction_(store, request, auth, prepared) {
       if (Object.prototype.hasOwnProperty.call(request, 'fileId')) fail_('BAD_REQUEST', '請以日期與檔名讀取照片');
       return getPhotos_(store, request.items);
     case 'rebuildPhotoIndex': return rebuildPhotoIndex_(store);
-    case 'deletePhoto': return withPhotoIndexWrite_(store, (index, invalidate) => deletePhoto_(store, request, index, invalidate));
+    case 'deletePhoto': return withPhotoIndexWrite_(store, (indexForDate, invalidate) => deletePhoto_(store, request, indexForDate, invalidate));
     case 'orphanScan': return orphanScan_(store, request.dryRun, request.expectedCandidates);
-    case 'moveDate': return withPhotoIndexWrite_(store, (index, invalidate) => moveDate_(store, request, index, invalidate));
+    case 'moveDate': return withPhotoIndexWrite_(store, (indexForDate, invalidate) => moveDate_(store, request, indexForDate, invalidate));
     default: fail_('BAD_REQUEST', '不支援的 action');
   }
 }
@@ -652,21 +652,31 @@ function appendRecord_(store, request, deviceId) {
   return result;
 }
 
+function photoFolderParts_(date, kind) {
+  const path = ['production', kind === 'thumb' ? '縮圖' : '照片'];
+  if (date) path.push(date);
+  return path;
+}
+
 function photoFolder_(store, date, kind, create = false) {
-  return folder_(store, ['production', kind === 'thumb' ? '縮圖' : '照片', date], create);
+  return folder_(store, photoFolderParts_(date, kind), create);
 }
 
 function photoFile_(store, date, name, kind) {
   return fileIn_(store, photoFolder_(store, date, kind), name);
 }
 
-const PHOTO_INDEX_REV = 'PHOTO_INDEX_REV';
+const PHOTO_INDEX_REV = 'PHOTO_INDEX_REV_';
 const PHOTO_REPAIR_PREFIX = 'PHOTO_REPAIR_ITEM_';
 const PHOTO_REPAIR_PENDING = 'PHOTO_REPAIR_PENDING';
 const PHOTO_INDEX_CACHE_BYTES = 100 * 1024;
 
 function photoKey_(date, name) {
   return date + '/' + name;
+}
+
+function photoMonth_(date) {
+  return date.slice(0, 6);
 }
 
 function indexWork_(store, run) {
@@ -678,85 +688,101 @@ function indexWork_(store, run) {
   }
 }
 
-function photoIndexTarget_(store, create = false) {
-  const name = 'photo-index.json';
-  const path = 'system/' + name;
+function photoIndexTarget_(store, month, create = false) {
+  const name = month + '.json';
+  const path = 'system/photo-index/' + name;
   const cached = cachedNode_(store, path, 'file');
   if (cached) return { file: cached };
-  const dir = folder_(store, ['system'], create);
+  const dir = folder_(store, ['system', 'photo-index'], create);
   const file = fileIn_(store, dir, name);
   if (file) rememberNode_(store, path, file);
   return { dir, name, path, file };
 }
 
-function cachePhotoIndex_(revision, text) {
+function cachePhotoIndex_(month, revision, text) {
   if (text.length > PHOTO_INDEX_CACHE_BYTES || Utilities.newBlob(text).getBytes().length > PHOTO_INDEX_CACHE_BYTES) return;
   try {
-    CacheService.getScriptCache().put('PHOTO:' + revision, text, 300);
+    CacheService.getScriptCache().put('PHOTO:' + month + ':' + revision, text, 300);
   } catch {
     // Drive remains authoritative when the optional cache is unavailable.
   }
 }
 
-function readPhotoIndex_(store, revision) {
+function readPhotoIndex_(store, month, revision) {
   const digest = revision?.startsWith(store.rootId + ':') ? revision.split(':')[1] : '';
   if (!/^[a-f0-9]{64}$/.test(digest)) return null;
   try {
-    const cached = CacheService.getScriptCache().get('PHOTO:' + revision);
+    const cached = CacheService.getScriptCache().get('PHOTO:' + month + ':' + revision);
     if (cached !== null) return JSON.parse(cached);
   } catch {
-    // Read the authoritative index if ScriptCache is unavailable.
+    // Read the authoritative shard if ScriptCache is unavailable.
   }
-  const { file } = photoIndexTarget_(store);
+  const { file } = photoIndexTarget_(store, month);
   if (!file) return null;
   const text = drive_(store, 'read', () => file.getBlob().getDataAsString('UTF-8'));
-  // Only use indexes published by this script for this root.
+  // Only use shards published by this script for this root.
   if (digest_(text) !== digest) return null;
-  cachePhotoIndex_(revision, text);
+  cachePhotoIndex_(month, revision, text);
   return JSON.parse(text);
 }
 
-function savePhotoIndex_(store, index) {
+function savePhotoIndex_(store, month, index) {
   const text = JSON.stringify(index);
   const revision = store.rootId + ':' + digest_(text);
-  writeText_(store, photoIndexTarget_(store, true), text);
-  store.props.setProperty(PHOTO_INDEX_REV, revision);
-  cachePhotoIndex_(revision, text);
+  writeText_(store, photoIndexTarget_(store, month, true), text);
+  store.props.setProperty(PHOTO_INDEX_REV + month, revision);
+  cachePhotoIndex_(month, revision, text);
 }
 
 function photoEntry_(store, full, thumb) {
-  if (!full && !thumb) return null;
   return drive_(store, 'read', () => ({
-    full: full?.getId() ?? null,
+    full: full.getId(),
     thumb: thumb?.getId() ?? null,
-    createdAt: (full || thumb).getDateCreated().getTime(),
+    createdAt: full.getDateCreated().getTime(),
   }));
 }
 
-function scanPhotoIndex_(store) {
-  const index = {};
+function scanPhotoFiles_(store, dir, date, kind, index) {
+  if (!dir) return;
+  for (const file of drive_(store, 'read', () => collect_(dir.getFiles()))) {
+    const name = drive_(store, 'read', () => file.getName());
+    if (!photoName_(name)) continue;
+    inside_(store, file);
+    if (drive_(store, 'read', () => file.getMimeType()) === 'application/vnd.google-apps.shortcut') continue;
+    const key = photoKey_(date, name);
+    const entry = index[key] ?? (index[key] = { full: null, thumb: null, createdAt: null });
+    if (entry[kind]) fail_('CORRUPT', '雲端硬碟存在重複的照片檔名');
+    entry[kind] = drive_(store, 'read', () => file.getId());
+    if (entry.createdAt === null) entry.createdAt = drive_(store, 'read', () => file.getDateCreated().getTime());
+  }
+}
+
+function scanPhotoDate_(store, date, index, fullDir, thumbDir) {
+  for (const key of Object.keys(index)) {
+    if (key.startsWith(date + '/')) delete index[key];
+  }
+  scanPhotoFiles_(store, fullDir, date, 'full', index);
+  scanPhotoFiles_(store, thumbDir, date, 'thumb', index);
+}
+
+function scanPhotoIndex_(store, onlyMonth) {
+  const shards = new Map();
   for (const kind of ['full', 'thumb']) {
-    const root = folder_(store, ['production', kind === 'full' ? '照片' : '縮圖'], false, true);
+    const root = folder_(store, photoFolderParts_(null, kind), false, true);
     const dates = new Set();
     for (const dir of root ? drive_(store, 'read', () => collect_(root.getFolders())) : []) {
       const date = drive_(store, 'read', () => dir.getName());
       if (photoDate_(date) !== date) continue;
+      const month = photoMonth_(date);
+      if (onlyMonth && month !== onlyMonth) continue;
       if (dates.has(date)) fail_('CORRUPT', '雲端硬碟存在重複的照片日期資料夾');
       dates.add(date);
-      for (const file of drive_(store, 'read', () => collect_(dir.getFiles()))) {
-        const name = drive_(store, 'read', () => file.getName());
-        if (!photoName_(name)) continue;
-        inside_(store, file);
-        if (drive_(store, 'read', () => file.getMimeType()) === 'application/vnd.google-apps.shortcut') continue;
-        const key = photoKey_(date, name);
-        const entry = index[key] ?? (index[key] = { full: null, thumb: null, createdAt: null });
-        if (entry[kind]) fail_('CORRUPT', '雲端硬碟存在重複的照片檔名');
-        entry[kind] = drive_(store, 'read', () => file.getId());
-        if (entry.createdAt === null) entry.createdAt = drive_(store, 'read', () => file.getDateCreated().getTime());
-      }
+      rememberNode_(store, photoFolderParts_(date, kind).join('/'), inside_(store, dir));
+      if (!shards.has(month)) shards.set(month, {});
+      scanPhotoFiles_(store, dir, date, kind, shards.get(month));
     }
   }
-  return index;
+  return shards;
 }
 
 function queuePhotoRepair_(store, date, name) {
@@ -768,62 +794,94 @@ function queuePhotoRepair_(store, date, name) {
   }
 }
 
-function withPhotoIndexWrite_(store, run, rebuild = false) {
-  const pending = indexWork_(store, work => {
-    const pending = work.props.getProperty(PHOTO_REPAIR_PENDING);
-    // Clear the gate before taking the snapshot so later readers can signal new repairs.
-    if (pending) work.props.deleteProperty(PHOTO_REPAIR_PENDING);
-    return pending;
-  });
+function withPhotoIndexWrite_(store, run, onlyMonth) {
+  const shards = new Map();
+  const get = date => {
+    const month = photoMonth_(date);
+    if (!shards.has(month)) {
+      shards.set(month, indexWork_(store, work => {
+        const revision = work.props.getProperty(PHOTO_INDEX_REV + month);
+        const published = readPhotoIndex_(work, month, revision);
+        const recover = Boolean(revision && !published);
+        const index = published ?? (recover ? scanPhotoIndex_(work, month).get(month) ?? {} : {});
+        return { index, changed: recover, invalidated: false };
+      }));
+    }
+    return shards.get(month);
+  };
+  const invalidate = month => {
+    const shard = shards.get(month);
+    if (shard.invalidated) return;
+    indexWork_(store, work => work.props.setProperty(PHOTO_INDEX_REV + month, work.rootId + ':dirty'));
+    shard.invalidated = true;
+    shard.changed = true;
+  };
+  const pending = indexWork_(store, work => work.props.getProperty(PHOTO_REPAIR_PENDING));
+  const repairs = [];
+  let skipped = false;
   try {
-    return updatePhotoIndex_(store, run, rebuild, pending);
+    if (pending) {
+      const dates = indexWork_(store, work => {
+        // Clear the gate before taking the snapshot so later readers can signal new repairs.
+        work.props.deleteProperty(PHOTO_REPAIR_PENDING);
+        const dates = new Set();
+        for (const [key, value] of Object.entries(work.props.getProperties())) {
+          if (!key.startsWith(PHOTO_REPAIR_PREFIX)) continue;
+          const [root, date] = JSON.parse(value);
+          if (root !== work.rootId) continue;
+          if (onlyMonth && photoMonth_(date) !== onlyMonth) {
+            skipped = true;
+            continue;
+          }
+          repairs.push(key);
+          dates.add(date);
+        }
+        return dates;
+      });
+      for (const date of dates) {
+        const shard = get(date);
+        indexWork_(store, work => scanPhotoDate_(work, date, shard.index,
+          photoFolder_(work, date, 'full'), photoFolder_(work, date, 'thumb')));
+        shard.changed = true;
+      }
+    }
+    const result = run(date => get(date).index, date => invalidate(photoMonth_(date)));
+    for (const [month, shard] of shards) {
+      if (!shard.changed) continue;
+      invalidate(month);
+      indexWork_(store, work => savePhotoIndex_(work, month, shard.index));
+    }
+    indexWork_(store, work => {
+      for (const key of repairs) work.props.deleteProperty(key);
+      if (skipped) work.props.setProperty(PHOTO_REPAIR_PENDING, '1');
+    });
+    return result;
   } catch (error) {
     if (pending) store.props.setProperty(PHOTO_REPAIR_PENDING, '1');
     throw error;
   }
 }
 
-function updatePhotoIndex_(store, run, rebuild, pending) {
-  const { index, repairs, refresh } = indexWork_(store, work => {
-    const revision = work.props.getProperty(PHOTO_INDEX_REV);
-    const published = rebuild ? null : readPhotoIndex_(work, revision);
-    const refresh = rebuild || Boolean(revision && !published);
-    const index = published ?? (refresh ? scanPhotoIndex_(work) : {});
-    const repairs = [];
-    const properties = pending ? work.props.getProperties() : {};
-    for (const [key, value] of Object.entries(properties)) {
-      if (!key.startsWith(PHOTO_REPAIR_PREFIX)) continue;
-      const [root, date, name] = JSON.parse(value);
-      if (root !== work.rootId) continue;
-      if (!refresh) {
-        const path = photoKey_(date, name);
-        const entry = photoEntry_(work, photoFile_(work, date, name, 'full'), photoFile_(work, date, name, 'thumb'));
-        if (entry) index[path] = entry;
-        else delete index[path];
-      }
-      repairs.push(key);
-    }
-    return { index, repairs, refresh };
-  });
-  let dirty = false;
-  const invalidate = () => {
-    if (dirty) return;
-    indexWork_(store, work => work.props.setProperty(PHOTO_INDEX_REV, work.rootId + ':dirty'));
-    dirty = true;
-  };
-  const result = run(index, invalidate);
-  if (dirty || refresh || repairs.length) {
-    invalidate();
-    indexWork_(store, work => {
-      savePhotoIndex_(work, index);
-      for (const key of repairs) work.props.deleteProperty(key);
-    });
-  }
-  return result;
-}
-
 function rebuildPhotoIndex_(store) {
-  return withPhotoIndexWrite_(store, index => ({ count: Object.keys(index).length }), true);
+  return indexWork_(store, work => {
+    const shards = scanPhotoIndex_(work);
+    const count = [...shards.values()].reduce((sum, shard) => sum + Object.keys(shard).length, 0);
+    const revisionKeys = Object.keys(work.props.getProperties());
+    for (const key of revisionKeys) {
+      if (!key.startsWith(PHOTO_INDEX_REV)) continue;
+      const month = key.slice(PHOTO_INDEX_REV.length);
+      if (/^\d{6}$/.test(month) && !shards.has(month)) shards.set(month, {});
+    }
+    for (const [month, index] of shards) {
+      work.props.setProperty(PHOTO_INDEX_REV + month, work.rootId + ':dirty');
+      savePhotoIndex_(work, month, index);
+    }
+    const legacy = fileIn_(work, folder_(work, ['system']), 'photo-index.json');
+    if (legacy) drive_(work, 'write', () => legacy.setTrashed(true));
+    work.props.deleteProperty('PHOTO_INDEX_REV');
+    work.props.deleteProperty('ID_system/photo-index.json');
+    return { count };
+  });
 }
 
 function jpegBytes_(value) {
@@ -837,34 +895,141 @@ function jpegBytes_(value) {
   return bytes;
 }
 
-function uploadPhoto_(store, { name, date, full, thumb }) {
-  return withPhotoIndexWrite_(store, (index, invalidate) => {
-    const fullDir = photoFolder_(store, date, 'full', true);
-    const thumbDir = photoFolder_(store, date, 'thumb', true);
-    const finalName = uniquePhotoName_(name, candidate => {
-      const key = photoKey_(date, candidate);
-      if (index[key]) return true;
-      const hasCollision = drive_(store, 'read', () =>
-        fullDir.getFilesByName(candidate).hasNext() || thumbDir.getFilesByName(candidate).hasNext());
-      if (hasCollision) {
-        const existing = photoEntry_(store, fileIn_(store, fullDir, candidate), fileIn_(store, thumbDir, candidate));
-        if (existing) index[key] = existing;
+function indexedPhotoDay_(index, date) {
+  return Object.keys(index).some(key => key.startsWith(date + '/'));
+}
+
+function photoUploadFolders_(store, date, scanDate) {
+  const started = Date.now();
+  const work = { ...store, timing: {} };
+  try {
+    return ['full', 'thumb'].map(kind => {
+      const key = 'ID_' + photoFolderParts_(date, kind).join('/');
+      const prefix = store.rootId + ':';
+      let value = store.props.getProperty(key);
+      let folder;
+      if (scanDate || !value?.startsWith(prefix)) {
+        folder = photoFolder_(work, date, kind, true);
+        value = store.props.getProperty(key);
       }
-      return hasCollision;
+      return { key, kind, folder, id: value.slice(prefix.length) };
     });
-    invalidate();
-    const file = drive_(store, 'write', () => fullDir.createFile(Utilities.newBlob(full, 'image/jpeg', finalName)));
-    let thumbnail;
-    try {
-      thumbnail = drive_(store, 'write', () => thumbDir.createFile(Utilities.newBlob(thumb, 'image/jpeg', finalName)));
-      // Both files were created in the server-verified date folders.
-      index[photoKey_(date, finalName)] = indexWork_(store, work => photoEntry_(work, file, thumbnail));
-    } catch (error) {
-      trashPair_(store, file, thumbnail);
-      throw error;
-    }
-    return { date, name: finalName };
+  } finally {
+    store.timing.folderMs = Date.now() - started;
+  }
+}
+
+function driveRequest_(url, token, options = {}) {
+  return {
+    url: 'https://www.googleapis.com' + url,
+    headers: { Authorization: 'Bearer ' + token },
+    muteHttpExceptions: true,
+    followRedirects: false,
+    ...options,
+  };
+}
+
+function photoUploadRequest_(token, parent, name, bytes, uploadId) {
+  const boundary = 'spike-' + uploadId;
+  const metadata = JSON.stringify({ name, parents: [parent], mimeType: 'image/jpeg', appProperties: { spikeUpload: uploadId } });
+  const start = '--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'
+    + metadata + '\r\n--' + boundary + '\r\nContent-Type: image/jpeg\r\n\r\n';
+  const end = '\r\n--' + boundary + '--\r\n';
+  return driveRequest_('/upload/drive/v3/files?uploadType=multipart&fields=id', token, {
+    method: 'post',
+    contentType: 'multipart/related; boundary=' + boundary,
+    payload: Utilities.newBlob(start).getBytes().concat(bytes, Utilities.newBlob(end).getBytes()),
   });
+}
+
+function uploadedPhotoId_(id) {
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(id)) throw Error('Drive upload did not return an ID');
+  return id;
+}
+
+function recoverUploadIds_(token, uploadId, folders) {
+  const parents = folders.map(({ id }) => "'" + id + "' in parents").join(' or ');
+  const query = "trashed = false and (" + parents + ") and appProperties has { key='spikeUpload' and value='" + uploadId + "' }";
+  const [response] = UrlFetchApp.fetchAll([driveRequest_(
+    '/drive/v3/files?fields=files(id)&q=' + encodeURIComponent(query), token,
+  )]);
+  if (response.getResponseCode() !== 200) throw Error('Unable to check failed Drive upload');
+  return JSON.parse(response.getContentText()).files.map(({ id }) => uploadedPhotoId_(id));
+}
+
+function uploadPhoto_(store, { name, date, full, thumb }) {
+  const uploaded = new Set();
+  let indexMayContainUpload = false;
+  try {
+    return withPhotoIndexWrite_(store, (indexForDate, invalidate) => {
+      const index = indexForDate(date);
+      const scanDate = !indexedPhotoDay_(index, date);
+      const folders = photoUploadFolders_(store, date, scanDate);
+      if (scanDate) indexWork_(store, work => scanPhotoDate_(work, date, index, folders[0].folder, folders[1].folder));
+      const finalName = uniquePhotoName_(name, candidate => Boolean(index[photoKey_(date, candidate)]));
+      const token = ScriptApp.getOAuthToken();
+      const uploadId = Utilities.getUuid();
+      const requests = folders.map(({ id, kind }) =>
+        photoUploadRequest_(token, id, finalName, kind === 'full' ? full : thumb, uploadId));
+      const started = Date.now();
+      let responses;
+      try {
+        responses = UrlFetchApp.fetchAll(requests);
+      } catch {
+        // A lost response can hide a completed POST. Look up this pair without retrying the upload.
+      } finally {
+        store.timing.uploadMs = Date.now() - started;
+      }
+      const ids = [];
+      let uncertain = false;
+      for (const [i, folder] of folders.entries()) {
+        try {
+          const response = responses?.[i];
+          const status = response?.getResponseCode();
+          if (status >= 200 && status < 300) {
+            const id = uploadedPhotoId_(JSON.parse(response.getContentText()).id);
+            uploaded.add(id);
+            ids[i] = id;
+          } else if (status === 404 || status === 410) {
+            store.props.deleteProperty(folder.key);
+          } else if (!status || status >= 500) {
+            uncertain = true;
+          }
+        } catch {
+          uncertain = true;
+        }
+      }
+      if (!ids[0] || !ids[1] || ids[0] === ids[1]) {
+        if (uncertain || (ids[0] && ids[0] === ids[1])) {
+          try {
+            for (const id of recoverUploadIds_(token, uploadId, folders)) uploaded.add(id);
+          } catch {
+            // Any unresolved uploads can be reconciled against Drive on the next write.
+          }
+          invalidate(date);
+        }
+        fail_('PHOTO_UPLOAD', '原圖或縮圖上傳失敗');
+      }
+      invalidate(date);
+      indexMayContainUpload = true;
+      index[photoKey_(date, finalName)] = { full: ids[0], thumb: ids[1], createdAt: Date.now() };
+      return { date, name: finalName };
+    }, photoMonth_(date));
+  } catch (error) {
+    let rollbackFailed = false;
+    for (const id of uploaded) {
+      try {
+        drive_(store, 'write', () => DriveApp.getFileById(id).setTrashed(true));
+      } catch {
+        rollbackFailed = true;
+      }
+    }
+    if (indexMayContainUpload || rollbackFailed) {
+      indexWork_(store, work => work.props.setProperty(PHOTO_INDEX_REV + photoMonth_(date), work.rootId + ':dirty'));
+    }
+    if (rollbackFailed) fail_('CORRUPT', '照片上傳回復失敗，請檢查 TEST 照片並重建索引');
+    throw error;
+  }
 }
 
 function photoError_(code, message) {
@@ -888,12 +1053,7 @@ function photoRequests_(store, targets) {
   const start = Date.now();
   try {
     const token = ScriptApp.getOAuthToken();
-    const requests = targets.map(({ id }) => ({
-      url: 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(id) + '?alt=media',
-      headers: { Authorization: 'Bearer ' + token },
-      muteHttpExceptions: true,
-      followRedirects: false,
-    }));
+    const requests = targets.map(({ id }) => driveRequest_('/drive/v3/files/' + encodeURIComponent(id) + '?alt=media', token));
     try {
       return UrlFetchApp.fetchAll(requests);
     } catch {
@@ -914,14 +1074,22 @@ function photoRequests_(store, targets) {
 function getPhotos_(store, items) {
   if (!Array.isArray(items) || items.length < 1 || items.length > 20) fail_('BAD_REQUEST', '一次可讀取 1 至 20 張照片');
   store.timing.fetchMs = 0;
-  const index = indexWork_(store, work => {
-    try {
-      return readPhotoIndex_(work, work.props.getProperty(PHOTO_INDEX_REV)) ?? {};
-    } catch {
-      // The legacy lookup still independently validates every file it resolves.
-      return {};
+  store.timing.indexMs = 0;
+  const shards = new Map();
+  const indexForDate = date => {
+    const month = photoMonth_(date);
+    if (!shards.has(month)) {
+      shards.set(month, indexWork_(store, work => {
+        try {
+          return readPhotoIndex_(work, month, work.props.getProperty(PHOTO_INDEX_REV + month)) ?? {};
+        } catch {
+          // The legacy lookup still independently validates every file it resolves.
+          return {};
+        }
+      }));
     }
-  });
+    return shards.get(month);
+  };
   const targets = [];
   const results = items.map(item => {
     if (!isObject_(item) || Object.prototype.hasOwnProperty.call(item, 'fileId') || !['thumb', 'full'].includes(item.kind)) {
@@ -931,7 +1099,7 @@ function getPhotos_(store, items) {
     const date = photoDate_(item.date);
     const result = { date, name, kind };
     if (!date || !photoName_(name)) return photoError_('BAD_REQUEST', '日期或照片檔名不合法');
-    const indexedId = index[photoKey_(date, name)]?.[kind];
+    const indexedId = indexForDate(date)[photoKey_(date, name)]?.[kind];
     try {
       const id = indexedId || lookupPhoto_(store, result);
       if (!id) return { ...result, ...photoError_('NOT_FOUND', '找不到 TEST 檔案') };
@@ -986,14 +1154,15 @@ function trashPair_(store, full, thumb) {
   }
 }
 
-function deletePhoto_(store, request, index, invalidate) {
+function deletePhoto_(store, request, indexForDate, invalidate) {
   const date = checkedPhoto_(request.date, request.name);
   recoverAppend_(store);
   const { data } = production_(store);
   if (photoReferences_(data.records).has(date + '/' + request.name)) fail_('CONFLICT', '紀錄仍參照這張照片');
   const full = required_(photoFile_(store, date, request.name, 'full'));
   const thumb = photoFile_(store, date, request.name, 'thumb');
-  invalidate();
+  const index = indexForDate(date);
+  invalidate(date);
   trashPair_(store, full, thumb);
   delete index[photoKey_(date, request.name)];
   return { deleted: true };
@@ -1042,9 +1211,10 @@ function orphanScan_(store, dryRun, expectedCandidates) {
           fail_('CONFLICT', '清理候選已變更，請重新預覽');
         }
       }
-      if (!dryRun) withPhotoIndexWrite_(store, (index, invalidate) => {
-        if (candidates.length) invalidate();
+      if (!dryRun) withPhotoIndexWrite_(store, (indexForDate, invalidate) => {
         for (const { date, name, full, thumb } of candidates) {
+          const index = indexForDate(date);
+          invalidate(date);
           trashPair_(store, full, thumb);
           delete index[photoKey_(date, name)];
           result.trashed.push({ date, name });
@@ -1064,7 +1234,7 @@ function orphanScan_(store, dryRun, expectedCandidates) {
   }
 }
 
-function moveDate_(store, request, index, invalidate) {
+function moveDate_(store, request, indexForDate, invalidate) {
   const from = checkedPhoto_(request.fromDate, request.name);
   const to = checkedPhoto_(request.toDate, request.name);
   if (from === to) fail_('BAD_REQUEST', '新日期與原日期相同');
@@ -1091,9 +1261,15 @@ function moveDate_(store, request, index, invalidate) {
   }
   const moves = [[full, photoFolder_(store, from, 'full'), fullTo]];
   if (thumb) moves.push([thumb, photoFolder_(store, from, 'thumb'), thumbTo]);
-  const entry = indexWork_(store, work => photoEntry_(work, full, thumb));
+  const fromIndex = indexForDate(from);
+  const toIndex = indexForDate(to);
+  const entry = indexWork_(store, work => {
+    if (!indexedPhotoDay_(toIndex, to)) scanPhotoDate_(work, to, toIndex, fullTo, thumbTo);
+    return photoEntry_(work, full, thumb);
+  });
   const completed = [];
-  invalidate();
+  invalidate(from);
+  invalidate(to);
   try {
     for (const move of moves) {
       const [file, , destination] = move;
@@ -1112,7 +1288,7 @@ function moveDate_(store, request, index, invalidate) {
     }
     throw error;
   }
-  delete index[photoKey_(from, request.name)];
-  index[photoKey_(to, request.name)] = entry;
+  delete fromIndex[photoKey_(from, request.name)];
+  toIndex[photoKey_(to, request.name)] = entry;
   return { date: to, name: request.name, updatedRecords };
 }

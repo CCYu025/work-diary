@@ -32,9 +32,9 @@ DriveApp 需要 Drive scope 才能寫入指定資料夾、搬動檔案和使用�
 
 ## 照片索引
 
-更新 TEST API 站後，以部署者帳號重新授權新增的外部要求權限。照片下載透過 Apps Script 呼叫 Drive API v3。若 Drive API 尚未啟用，請為 Apps Script 專案啟用。使用預設 Cloud 專案時，可在 Apps Script 的「服務」加入 Drive API。
+更新 TEST API 站後，以部署者帳號重新授權新增的外部要求權限。照片上傳與下載皆透過 Apps Script 呼叫 Drive API v3。若 Drive API 尚未啟用，請為 Apps Script 專案啟用。使用預設 Cloud 專案時，可在 Apps Script 的「服務」加入 Drive API。
 
-使用 README 的 TEST 環境變數，在專案根目錄執行下列指令，把既有原圖和縮圖建入 `system/photo-index.json`。
+使用 README 的 TEST 環境變數，在專案根目錄執行下列指令，把既有原圖和縮圖建入 `system/photo-index/<YYYYMM>.json` 的月份分片。所有分片寫入成功後，程式會把舊的 `system/photo-index.json` 移到垃圾桶。
 
 ```sh
 node --input-type=module -e "import { createApi, checked } from './spike/web/lib.mjs'; console.log(checked(await createApi(process.env.SPIKE_API_URL, process.env.SPIKE_TOKEN)({ action: 'rebuildPhotoIndex' })))"

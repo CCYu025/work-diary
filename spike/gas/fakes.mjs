@@ -22,7 +22,8 @@ export function createFakes() {
   const state = {
     now: Date.parse('2026-01-10T00:00:00Z'), locked: false, timeout: false,
     owner: true, activeEmail: 'owner' + '@' + 'example.com', failWrite: () => false,
-    failPropertyWrite: () => false, fetchStatus: () => null, calls: [], costs: {},
+    failPropertyWrite: () => false, fetchStatus: () => null, uploadStatus: () => 200,
+    loseUploadResponse: false, calls: [], costs: {},
   };
   const properties = new Map();
   const cache = new Map();
@@ -101,6 +102,40 @@ export function createFakes() {
     return !node.trashed && node.parents.every(available);
   }
 
+  function response(status, value, bytes = []) {
+    return {
+      getResponseCode: () => status, getContent: () => bytes,
+      getContentText: () => JSON.stringify(value),
+    };
+  }
+
+  function upload(request, url) {
+    const match = /^multipart\/related; boundary=(spike-[\w-]+)$/.exec(request.contentType);
+    if (request.method !== 'post' || !match || url.search !== '?uploadType=multipart&fields=id' || !state.locked) {
+      throw Error('unexpected fake Drive upload request');
+    }
+    const [, boundary] = match;
+    const body = Buffer.from(request.payload);
+    const prefix = '--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n';
+    const divider = '\r\n--' + boundary + '\r\nContent-Type: image/jpeg\r\n\r\n';
+    const suffix = '\r\n--' + boundary + '--\r\n';
+    const media = body.indexOf(divider, prefix.length);
+    if (media < 0 || !body.subarray(0, prefix.length).equals(Buffer.from(prefix))
+      || !body.subarray(-suffix.length).equals(Buffer.from(suffix))) throw Error('unexpected fake multipart payload');
+    const { name, parents, mimeType, appProperties } = JSON.parse(body.subarray(prefix.length, media));
+    const dir = nodes.get(parents?.[0]);
+    if (!(dir instanceof Folder) || !available(dir)) return response(404, {});
+    if (parents.length !== 1 || mimeType !== 'image/jpeg' || boundary !== 'spike-' + appProperties?.spikeUpload
+      || !/^\d{8}$/.test(dir.name) || !['照片', '縮圖'].includes(dir.parents[0]?.name)) {
+      throw Error('unexpected fake Drive upload metadata');
+    }
+    const status = state.uploadStatus(dir.parents[0].name === '縮圖' ? 'thumb' : 'full', name);
+    if (status < 200 || status >= 300) return response(status, {});
+    const file = new File(new Blob(body.subarray(media + divider.length, -suffix.length), mimeType, name), dir);
+    file.appProperties = appProperties;
+    return response(status, { id: file.id });
+  }
+
   const services = {
     ScriptApp: {
       getOAuthToken() {
@@ -111,17 +146,29 @@ export function createFakes() {
     UrlFetchApp: {
       fetchAll(requests) {
         record('fetch', 'fetchAll', requests.length);
-        return requests.map(request => {
+        const results = requests.map(request => {
           const url = new URL(request.url);
+          if (url.origin !== 'https://www.googleapis.com' || request.headers.Authorization !== 'Bearer fake-drive-token'
+            || !request.muteHttpExceptions || request.followRedirects !== false) throw Error('unexpected fake Drive request');
+          if (url.pathname === '/upload/drive/v3/files') return upload(request, url);
+          if (url.pathname === '/drive/v3/files') {
+            const query = url.searchParams.get('q');
+            const marker = /appProperties has \{ key='spikeUpload' and value='([\w-]+)' \}/.exec(query)?.[1];
+            const parents = [...query.matchAll(/'([\w-]+)' in parents/g)].map(match => match[1]);
+            if (!marker || parents.length !== 2 || url.searchParams.get('fields') !== 'files(id)') throw Error('unexpected upload lookup');
+            const files = [...nodes.values()].filter(node => node.appProperties?.spikeUpload === marker
+              && available(node) && parents.includes(node.parents[0]?.id));
+            return response(200, { files: files.map(({ id }) => ({ id })) });
+          }
           const match = /^\/drive\/v3\/files\/([^/]+)$/.exec(url.pathname);
-          if (url.origin !== 'https://www.googleapis.com' || !match || url.search !== '?alt=media'
-            || request.headers.Authorization !== 'Bearer fake-drive-token' || !request.muteHttpExceptions
-            || request.followRedirects !== false) throw Error('unexpected fake Drive request');
+          if (!match || url.search !== '?alt=media') throw Error('unexpected fake Drive download request');
           const id = decodeURIComponent(match[1]);
           const file = nodes.get(id);
           const status = state.fetchStatus(id) ?? (file instanceof File && available(file) ? 200 : 404);
-          return { getResponseCode: () => status, getContent: () => [...(file?.blob?.bytes ?? [])] };
+          return response(status, {}, [...(file?.blob?.bytes ?? [])]);
         });
+        if (state.loseUploadResponse && requests.some(request => request.method === 'post')) throw Error('lost upload response');
+        return results;
       },
     },
     Date: class extends Date {
