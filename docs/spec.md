@@ -23,7 +23,7 @@
 | 導覽 | 啟動頁先選「個人／產線」，再進入該工作區 | 使用者 12-10 |
 | 主題 | 不提供切換；淺色／深色跟隨系統（同舊個人 App） | 使用者 12-10 |
 | 全像模式 | 停止；舊 repo 原樣保留 | 使用者 12-10 |
-| repo | GitHub **公開**；網頁放在**新的免費 GitHub 組織**，不和 `ccyu025.github.io` 共用網域 | 使用者 12-10 |
+| repo | GitHub **公開**（`CCYu025/work-diary`）；網頁用個人帳號的 GitHub Pages，不另開組織 | 使用者 12-10（12-10 改：一般 Pages 即可） |
 | 架構 | GitHub Pages（前端）＋ Apps Script（後端）＋ Google 雲端硬碟（資料與照片） | 使用者 12-10 |
 | 資料正本 | 雲端硬碟上的兩份 `data.json`，格式與舊版相同；**不用試算表** | 使用者 12-10（E1） |
 | 身分驗證 | 裝置權杖：每台裝置第一次用 Google 帳號確認本人後發給 | 顧問建議，主 session 採納 |
@@ -36,7 +36,7 @@
 ## 2. 架構
 
 ```
-iPhone Safari ──HTTPS──> GitHub Pages（<組織>.github.io/<repo>/，靜態 React 網頁）
+iPhone Safari ──HTTPS──> GitHub Pages（ccyu025.github.io/work-diary/，靜態 React 網頁）
       │  POST text/plain {action, token, requestId, …}
       ▼
 Apps Script 網頁應用程式（執行身分：我；存取：任何人；每個 action 都驗權杖）
@@ -130,7 +130,7 @@ Google 雲端硬碟 根資料夾（ID 只存在指令碼屬性）
 
 | 期 | 內容 | 期末 L2 重點 |
 |---|---|---|
-| **M0 spike** | 見第 6 節；建立 GitHub 組織、TEST 後端 | 架構級項目全部通過 |
+| **M0 spike** | 見第 6 節；TEST 後端 | 架構級項目全部通過 |
 | **M1 後端與資料層** | repo、`npm run verify`（JSON 輸出）、repo-scan、CI、假 Google 服務、共用規則建置 `.gs`、裝置權杖、兩個工作區的 API、鎖、冪等、樂觀鎖、每日備份、舊 App 能開的格式 | 突變測試；並發寫入；壞檔拒寫；舊 App 開啟 |
 | **M2 外殼與前端資料層** | 啟動頁、兩個工作區的導覽、設計 token、IndexedDB 快取、註冊頁、橫幅、Pages 接 TEST 後端 | iPhone 實機；無障礙基線（對比 ≥ 4.5:1、觸控 ≥ 44px、焦點） |
 | **M3 個人工作區** | 今天、待辦、日誌、報表、Excel | 報表逐元素比對；兩種報表版面的自動切換；逾期規則 |
