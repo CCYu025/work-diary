@@ -7,13 +7,14 @@
 3. 在 `appsscript.json` 保持 `webapp.executeAs` 為 `USER_DEPLOYING`，先設 `webapp.access` 為 `MYSELF`。從此目錄執行 `clasp push`，在 Apps Script 編輯器選 `initializeTest` 並執行一次，依 Google 提示用部署者帳號授權 Drive 與帳號信箱存取。確認空的工作區資料夾已建立。
 4. 執行 `clasp version "M0 TEST 註冊站"`，記下版本號。以 `clasp deploy --versionNumber <VERSION> --description "M0 TEST 註冊站"` 建立一個新部署，記下它的執行網址。
 5. 把 `webapp.access` 改為 `ANYONE_ANONYMOUS`，再執行 `clasp push` 和 `clasp version "M0 TEST API 站"`。以新版本號執行 `clasp deploy --versionNumber <VERSION> --description "M0 TEST API 站"`。用新的部署記錄，保留前一個部署和版本。確認兩個部署的存取設定各自正確。
-6. 把 API 站的 `/exec` 網址貼到 Pages 的「設定／註冊」，再開註冊站發碼。註冊站會用 `Session` 核對目前帳號和部署者帳號，每次發碼會替換前一個未使用的碼。取得一次性碼後，依 [量測說明](../README.md) 註冊和匯入虛構範例。
+6. 把 API 站的 `/exec` 網址填入 TEST 專案的 `API_URL` 指令碼屬性，再開註冊站發碼。註冊站會用 `Session` 核對目前帳號和部署者帳號，每次發碼會替換前一個未使用的碼。取得一次性碼後，依 [量測說明](../README.md) 註冊和匯入虛構範例。
 
 | 指令碼屬性 | 值 |
 | --- | --- |
 | `ROOT_FOLDER_ID` | 空的 TEST 根資料夾 ID |
 | `PAGES_ORIGIN` | GitHub Pages 的 HTTPS origin，比如 `https://example.github.io` |
 | `PAGES_PATH` | 測試頁路徑，從斜線開始，比如 `/work-diary/` |
+| `API_URL` | TEST API 站的 HTTPS `/exec` 網址。選填，設定後註冊連結會帶入此網址並在 Pages 自動註冊。 |
 | `MAINTENANCE` | 可選，設定為 `1` 時暫停孤兒清理 |
 | `ENROLL_CODES` | 由程式管理，包含一次性註冊碼的雜湊與期限 |
 

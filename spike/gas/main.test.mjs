@@ -154,6 +154,20 @@ test('拒絕非本人發碼，註冊碼十分鐘後到期，權杖可列出與�
   b.error('AUTH', 'ping');
 });
 
+test('註冊站發出的連結將 API_URL 編碼到 fragment，空值沿用純註冊碼', () => {
+  const b = backend();
+  const endpoint = 'https://script.google.com/macros/s/sample_test-1/exec';
+  b.properties.set('API_URL', endpoint);
+  const { code, url } = b.gas.issueEnrollmentCode();
+  const page = new URL(url);
+  assert.equal(page.search, '');
+  assert.equal(page.hash, '#enroll=' + code + '&api=' + encodeURIComponent(endpoint));
+  assert.equal(new URLSearchParams(page.hash.slice(1)).get('api'), endpoint);
+  b.properties.set('API_URL', ' ');
+  const fallback = b.gas.issueEnrollmentCode();
+  assert.equal(new URL(fallback.url).hash, '#enroll=' + fallback.code);
+});
+
 test('原樣 UTF-8、BOM 拒寫、版本衝突、壞 JSON 保護與鎖逾時', () => {
   const b = backend();
   const workspace = 'system';

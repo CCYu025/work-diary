@@ -276,7 +276,11 @@ function registrationPage_() {
   return '<!doctype html><html lang="zh-Hant"><meta charset="utf-8">'
     + '<meta name="viewport" content="width=device-width, initial-scale=1">'
     + '<title>註冊 TEST 裝置</title><h1>註冊 TEST 裝置</h1>'
-    + '<p>先開啟測試網頁，把 API 站網址貼到「設定／註冊」並儲存。再回到這裡發碼。</p>'
+    + '<style>body{font:1rem system-ui,sans-serif;max-width:32rem;margin:2rem auto;padding:0 1rem}'
+    + '#status{overflow-wrap:anywhere}#enroll:not([hidden]){display:flex;align-items:center;justify-content:center;'
+    + 'box-sizing:border-box;min-height:48px;padding:.75rem 1rem;border-radius:.5rem;background:#1556a1;'
+    + 'color:#fff;font-weight:700;text-align:center;text-decoration:none}</style>'
+    + '<p>取得註冊碼後，請在十分鐘內按下方按鈕完成註冊。</p>'
     + '<button id="issue" type="button">發註冊碼</button><p id="status" role="status"></p>'
     + '<a id="enroll" target="_top" hidden>前往測試網頁註冊</a>'
     + '<script>const button = document.querySelector("#issue");'
@@ -305,7 +309,9 @@ function issueEnrollmentCode() {
     }
     const code = randomSecret_();
     props.setProperty('ENROLL_CODES', JSON.stringify([{ hash: digest_(code), expiresAt: Date.now() + ENROLL_MS }]));
-    return { code, url: origin + path + '#enroll=' + encodeURIComponent(code) };
+    const apiUrl = props.getProperty('API_URL')?.trim();
+    const fragment = '#enroll=' + encodeURIComponent(code) + (apiUrl ? '&api=' + encodeURIComponent(apiUrl) : '');
+    return { code, url: origin + path + fragment };
   });
 }
 

@@ -1,4 +1,4 @@
-import { apiUrl, checked, createApi, fitSize, newRunId, taipeiDay, takeEnrollment } from './lib.mjs';
+import { apiUrl, checked, clearEnrollment, createApi, fitSize, newRunId, parseEnrollment, taipeiDay } from './lib.mjs';
 import { measureConcurrency, measurePing, measureRaw } from './measure.mjs';
 import { cachedImages, compressImage, fromBase64, numberedPhoto, renderImages, saveImages, toBase64 } from './photos.mjs';
 
@@ -6,7 +6,7 @@ const $ = id => document.getElementById(id);
 const prefix = 'work-diary-spike:' + location.pathname + ':';
 const setupKey = prefix + 'setup';
 const photoKey = prefix + 'photos';
-let pendingCode = takeEnrollment(location, history);
+let pendingCode = null;
 let settings = JSON.parse(localStorage.getItem(setupKey) ?? '{}');
 let busy = false;
 let reportReady = false;
@@ -101,7 +101,7 @@ function api() {
 }
 
 async function saveSettings() {
-  const url = apiUrl($('api-url').value);
+  const url = apiUrl($('api-url').value.trim());
   if (url !== settings.url) {
     settings = { url };
     localStorage.setItem(setupKey, JSON.stringify(settings));
@@ -109,11 +109,11 @@ async function saveSettings() {
   }
   const code = $('enroll-code').value.trim() || pendingCode;
   if (code) {
-    // The enrollment fragment was removed before any request. Keep a pending code in memory only.
     const response = await createApi(url)({ action: 'enroll', code, deviceName: $('device-name').value.trim() });
     const { token, createdAt } = checked(response);
     settings = { url, token, createdAt };
     localStorage.setItem(setupKey, JSON.stringify(settings));
+    if (pendingCode) clearEnrollment(location, history);
     pendingCode = null;
     $('enroll-code').value = '';
   }
@@ -121,8 +121,17 @@ async function saveSettings() {
 }
 
 bind('save-settings', 'settings', saveSettings);
-show('settings', currentStatus());
-if (pendingCode && settings.url) $('save-settings').click();
+try {
+  const enrollment = parseEnrollment(location.hash);
+  if (enrollment) {
+    pendingCode = enrollment.code;
+    if (enrollment.url) $('api-url').value = enrollment.url;
+  }
+  show('settings', currentStatus());
+  if (pendingCode && $('api-url').value) $('save-settings').click();
+} catch (error) {
+  show('settings', { 錯誤: errorText(error) });
+}
 
 bind('run-latency', 'latency', () => measurePing(api(), Number($('ping-count').value)));
 bind('run-raw', 'raw', () => measureRaw(api()));

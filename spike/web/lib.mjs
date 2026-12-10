@@ -5,15 +5,18 @@ export function percentile(samples, fraction) {
 }
 
 export function parseEnrollment(hash) {
-  const code = new URLSearchParams(hash.replace(/^#/, '')).get('enroll');
-  return /^[a-f0-9]{64}$/.test(code ?? '') ? code : null;
+  const params = new URLSearchParams(hash.replace(/^#/, ''));
+  if (!params.has('enroll') && !params.has('api')) return null;
+  const codes = params.getAll('enroll');
+  const urls = params.getAll('api');
+  if (urls.length > 1) throw Error('註冊連結只能指定一個 API 站網址');
+  const url = urls.length ? apiUrl(urls[0]) : null;
+  if (codes.length !== 1 || !/^[a-f0-9]{64}$/.test(codes[0])) throw Error('註冊連結的註冊碼無效');
+  return { code: codes[0], url };
 }
 
-export function takeEnrollment(location, history) {
-  if (!new URLSearchParams(location.hash.slice(1)).has('enroll')) return null;
-  const code = parseEnrollment(location.hash);
+export function clearEnrollment(location, history) {
   history.replaceState(history.state, '', location.pathname + location.search);
-  return code;
 }
 
 export function fitSize(width, height, limit) {
@@ -25,19 +28,14 @@ export function fitSize(width, height, limit) {
 }
 
 export function apiUrl(value) {
-  let url;
-  try {
-    url = new URL(value.trim());
-  } catch {
-    throw new Error('請貼上 API 站的 HTTPS 執行網址');
+  if (typeof value !== 'string' || !/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(value)) {
+    throw Error('請使用 API 站的 HTTPS /exec 網址');
   }
-  if (url.origin !== 'https://script.google.com' || url.username || url.password || url.search || url.hash
-    || !/^\/macros\/s\/[\w-]+\/exec$/.test(url.pathname)) throw new Error('請使用 API 站的 /exec 網址');
-  return url.href;
+  return value;
 }
 
 export function createApi(url, token) {
-  const endpoint = apiUrl(url);
+  const endpoint = apiUrl(typeof url === 'string' ? url.trim() : url);
   return async fields => {
     const start = performance.now();
     // Apps Script ContentService uses a redirect to googleusercontent. Fetch follows it by default.

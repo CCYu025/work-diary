@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { apiUrl, equalUtf8, fitSize, parseEnrollment, percentile, takeEnrollment, testJson } from './lib.mjs';
+import { apiUrl, clearEnrollment, equalUtf8, fitSize, parseEnrollment, percentile, testJson } from './lib.mjs';
+
+const endpoint = 'https://script.google.com/macros/s/sample_test-1/exec';
+const code = 'a0'.repeat(32);
+const fragment = '#enroll=' + code + '&api=' + encodeURIComponent(endpoint);
 
 test('百分位以 nearest-rank 計算且保留輸入順序', () => {
   const samples = [4, 2, 1, 3];
@@ -10,16 +14,22 @@ test('百分位以 nearest-rank 計算且保留輸入順序', () => {
   assert.deepEqual(samples, [4, 2, 1, 3]);
 });
 
-test('讀取 URL fragment 並同步移除它，保留路徑、搜尋參數與歷史狀態', () => {
-  const code = 'a0'.repeat(32);
-  const location = { hash: '#enroll=' + code, pathname: '/work/spike/', search: '?mode=test' };
+test('註冊 fragment 解碼與驗證 API 網址，並支援舊的純註冊碼連結', () => {
+  assert.deepEqual(parseEnrollment(fragment), { code, url: endpoint });
+  assert.deepEqual(parseEnrollment('#enroll=%61' + code.slice(1)), { code, url: null });
+  assert.equal(parseEnrollment('#other=' + code), null);
+  assert.throws(() => parseEnrollment('#enroll=invalid'), /註冊碼無效/);
+  assert.throws(() => parseEnrollment(fragment.replace('enroll=', 'other=')), /註冊碼無效/);
+  assert.throws(() => parseEnrollment(fragment + '&enroll=' + code), /註冊碼無效/);
+  assert.throws(() => parseEnrollment(fragment + '&api='), /只能指定一個 API/);
+});
+
+test('清除整個註冊 fragment，保留路徑、查詢參數與歷史狀態', () => {
+  const location = { hash: fragment + '&other=1', pathname: '/work-diary/', search: '?mode=test' };
   let replaced;
   const history = { state: { test: true }, replaceState: (...args) => { replaced = args; } };
-  assert.equal(parseEnrollment('#enroll=%61' + code.slice(1)), code);
-  assert.equal(takeEnrollment(location, history), code);
-  assert.deepEqual(replaced, [history.state, '', '/work/spike/?mode=test']);
-  assert.equal(takeEnrollment({ ...location, hash: '#enroll=invalid' }, history), null);
-  assert.equal(parseEnrollment('#other=' + code), null);
+  clearEnrollment(location, history);
+  assert.deepEqual(replaced, [history.state, '', '/work-diary/?mode=test']);
 });
 
 test('長邊等比縮小、保留方向、不放大小照片', () => {
@@ -41,10 +51,20 @@ test('量測 JSON 約 1 MiB，包含中文、emoji、CRLF 與 LF', () => {
   assert.equal(equalUtf8(text, '\uFEFF' + text), false);
 });
 
-test('限制 API URL 為 Apps Script HTTPS 執行端點', () => {
-  const url = 'https://' + 'script.google.com' + '/macros/s/placeholder/exec';
-  assert.equal(apiUrl(url), url);
-  for (const invalid of [url + '#fragment', url + '?token=x', url.replace('https:', 'http:'), 'https://example.com']) {
-    assert.throws(() => apiUrl(invalid));
+test('設定和註冊 fragment 都只接受 Apps Script HTTPS /exec 網址', () => {
+  assert.equal(apiUrl(endpoint), endpoint);
+  for (const invalid of [
+    '', endpoint + '#fragment', endpoint + '?token=x', endpoint + '#', endpoint + '?',
+    endpoint + '/', endpoint.replace('/exec', '/dev'), endpoint.replace('https:', 'http:'),
+    endpoint.replace('script.google.com', 'script.google.com.example.com'),
+    endpoint.replace('script.google.com', 'script.googleusercontent.com'),
+    endpoint.replace('script.google.com', 'script.google.com:443'),
+    endpoint.replace('script.google.com', 'someone' + '@' + 'script.google.com'),
+    endpoint.replace('/macros/', '/other/../macros/'),
+    endpoint.replace('sample_test-1', 'sample%5Ftest-1'),
+    '\t' + endpoint, 'javascript:alert(1)',
+  ]) {
+    assert.throws(() => apiUrl(invalid), /API 站的 HTTPS/);
+    assert.throws(() => parseEnrollment('#enroll=' + code + '&api=' + encodeURIComponent(invalid)), /API 站的 HTTPS/);
   }
 });
