@@ -13,7 +13,7 @@
 | --- | --- |
 | `ROOT_FOLDER_ID` | 空的 TEST 根資料夾 ID |
 | `PAGES_ORIGIN` | GitHub Pages 的 HTTPS origin，比如 `https://example.github.io` |
-| `PAGES_PATH` | 測試頁路徑，從斜線開始，比如 `/work-diary/spike/web/` |
+| `PAGES_PATH` | 測試頁路徑，從斜線開始，比如 `/work-diary/` |
 | `MAINTENANCE` | 可選，設定為 `1` 時暫停孤兒清理 |
 | `ENROLL_CODES` | 由程式管理，包含一次性註冊碼的雜湊與期限 |
 

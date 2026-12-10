@@ -1,3 +1,4 @@
+import { measureS11 } from '../tools/bench.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -73,6 +74,67 @@ test('註冊 → ping → 原樣 seed/bootstrap → 並發樣式去重 → 同�
   assert.equal(b.ok('getPhotos', { items: [photo(first.name)] }).length, 1);
   assert.equal(b.folder('system', 'logs').files().length, 2);
   assert.equal(b.state.calls.filter(call => call.service === 'log').length, 2);
+});
+
+test('孤兒最短存放時間只在 ENV 為 TEST 時接受覆寫', () => {
+  const b = backend();
+  b.seed('production');
+  const photo = b.upload();
+  const scan = () => b.ok('orphanScan', { dryRun: true }).candidates;
+  b.properties.set('ORPHAN_MIN_AGE_MINUTES', '0');
+  assert.deepEqual(scan(), []);
+  b.properties.set('ENV', 'PROD');
+  assert.deepEqual(scan(), []);
+  b.properties.set('ENV', 'TEST');
+  assert.deepEqual(scan(), [photo]);
+  b.properties.set('ORPHAN_MIN_AGE_MINUTES', '1');
+  assert.deepEqual(scan(), []);
+  b.state.now += 60000;
+  assert.deepEqual(scan(), [photo]);
+  for (const value of ['', ' ', '-1', 'NaN', 'Infinity']) {
+    b.properties.set('ORPHAN_MIN_AGE_MINUTES', value);
+    assert.deepEqual(scan(), []);
+  }
+  b.properties.delete('ORPHAN_MIN_AGE_MINUTES');
+  assert.deepEqual(scan(), []);
+  b.state.now += day - 60000;
+  assert.deepEqual(scan(), [photo]);
+});
+
+test('appendTestRecord 保存日期、去重照片與 deleted，且依舊版格式寫入', () => {
+  const b = backend();
+  b.seed('production');
+  const { name, date: compact } = b.upload();
+  const { id } = b.append('with-deleted-photo', { date: compact, photos: [name, name], deleted: true });
+  const { text } = b.ok('readRaw', { workspace: 'production' });
+  const data = JSON.parse(text);
+  const { date: savedDate, photos, deleted } = data.records.find(record => record.id === id);
+  assert.deepEqual({ date: savedDate, photos, deleted }, { date, photos: [name], deleted: true });
+  assert.equal(text, b.gas.formatProduction(data, { now: data._meta.exportedAt }));
+});
+
+test('清理候選在預覽後有變動時，寫入掃描不會丟棄任何照片', () => {
+  const b = backend();
+  b.seed('production');
+  b.properties.set('ENV', 'TEST');
+  b.properties.set('ORPHAN_MIN_AGE_MINUTES', '0');
+  const first = b.upload();
+  const { candidates } = b.ok('orphanScan', { dryRun: true });
+  const second = b.upload();
+  b.error('CONFLICT', 'orphanScan', { dryRun: false, expectedCandidates: candidates });
+  assert.equal(b.ok('getPhotos', { items: [first, second].map(photo => ({ ...photo, kind: 'full' })) }).length, 2);
+});
+
+test('S11 bench 用假 Google 服務跑完清理與換日期', async () => {
+  const b = backend();
+  b.seed('production');
+  b.properties.set('ENV', 'TEST');
+  b.properties.set('ORPHAN_MIN_AGE_MINUTES', '0');
+  const result = await measureS11(async ({ action, ...fields }) => b.call(action, fields));
+  assert.equal(result.pass, true, result.error);
+  assert.deepEqual(Object.values(result.checks), Array(6).fill(true));
+  assert.equal(result.cleanup.trashed.length, 2);
+  assert.equal(result.move.updatedRecords, 1);
 });
 
 test('拒絕非本人發碼，註冊碼十分鐘後到期，權杖可列出與撤銷', () => {

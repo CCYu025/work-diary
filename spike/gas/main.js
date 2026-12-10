@@ -479,7 +479,7 @@ function driveAction_(store, request, auth, prepared) {
     case 'uploadPhoto': return uploadPhoto_(store, prepared);
     case 'getPhotos': return getPhotos_(store, request.items);
     case 'deletePhoto': return deletePhoto_(store, request);
-    case 'orphanScan': return orphanScan_(store, request.dryRun);
+    case 'orphanScan': return orphanScan_(store, request.dryRun, request.expectedCandidates);
     case 'moveDate': return moveDate_(store, request);
     default: fail_('BAD_REQUEST', '不支援的 action');
   }
@@ -706,7 +706,7 @@ function deletePhoto_(store, request) {
   return { deleted: true };
 }
 
-function orphanScan_(store, dryRun) {
+function orphanScan_(store, dryRun, expectedCandidates) {
   if (typeof dryRun !== 'boolean') fail_('BAD_REQUEST', '請指定 dryRun');
   const now = Date.now();
   const maintenance = store.props.getProperty('MAINTENANCE') === '1';
@@ -717,6 +717,7 @@ function orphanScan_(store, dryRun) {
       if (!dryRun) recoverAppend_(store);
       const { data } = production_(store);
       const references = photoReferences_(data.records);
+      const minAgeMs = orphanMinAgeMs_(store.props);
       const root = folder_(store, ['production', '照片']);
       const folders = root ? drive_(store, 'read', () => collect_(root.getFolders())) : [];
       const candidates = [];
@@ -729,12 +730,23 @@ function orphanScan_(store, dryRun) {
           const name = drive_(store, 'read', () => file.getName());
           if (!photoName_(name)) continue;
           const createdAt = drive_(store, 'read', () => file.getDateCreated().getTime());
-          if (isOrphan_({ date, name, createdAt }, references, now, maintenance)) {
+          if (isOrphan_({ date, name, createdAt }, references, now, maintenance, minAgeMs)) {
             const found = fileIn_(store, dir, name);
             if (!found || drive_(store, 'read', () => found.getId() !== file.getId())) fail_('CORRUPT', '照片檔案有衝突');
             result.candidates.push({ date, name });
             candidates.push({ date, name, full: file, thumb: dryRun ? null : photoFile_(store, date, name, 'thumb') });
           }
+        }
+      }
+      // S11 confirms its preview again under the write lock before trashing any file.
+      if (!dryRun && expectedCandidates !== undefined) {
+        if (!Array.isArray(expectedCandidates) || !expectedCandidates.every(photo =>
+          isObject_(photo) && checkedPhoto_(photo.date, photo.name))) {
+          fail_('BAD_REQUEST', '清理預覽清單不合法');
+        }
+        const expected = new Set(expectedCandidates.map(({ date, name }) => photoDate_(date) + '/' + name));
+        if (expected.size !== candidates.length || candidates.some(({ date, name }) => !expected.has(date + '/' + name))) {
+          fail_('CONFLICT', '清理候選已變更，請重新預覽');
         }
       }
       for (const { date, name, full, thumb } of candidates) {

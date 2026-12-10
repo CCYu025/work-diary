@@ -107,8 +107,16 @@ function photoReferences_(records) {
   return references;
 }
 
-function isOrphan_(item, references, now, maintenance) {
-  return !maintenance && now - item.createdAt >= DAY_MS && !references.has(item.date + '/' + item.name);
+function orphanMinAgeMs_(props) {
+  // R5: Enforce the 24-hour minimum in every environment except explicitly configured TEST.
+  if (props.getProperty('ENV') !== 'TEST') return DAY_MS;
+  const minutes = props.getProperty('ORPHAN_MIN_AGE_MINUTES')?.trim();
+  const milliseconds = Number(minutes) * 60 * 1000;
+  return minutes && Number.isFinite(milliseconds) && milliseconds >= 0 ? milliseconds : DAY_MS;
+}
+
+function isOrphan_(item, references, now, maintenance, minAgeMs = DAY_MS) {
+  return !maintenance && now - item.createdAt >= minAgeMs && !references.has(item.date + '/' + item.name);
 }
 
 function insideRoot_(node, rootId, idOf, parentsOf, seen = new Set()) {
