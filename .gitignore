@@ -1,0 +1,27 @@
+# 本機專用：路徑、雲端 ID、禁用詞清單等敏感資訊（見 docs/handoff.md）
+local/
+
+# 環境設定與秘密
+.env
+.env.*
+!.env.example
+
+# Node
+node_modules/
+dist/
+*.log
+.cache/
+
+# 真實資料與輸出一律不進 repo（R12）
+*.xlsx
+*.pdf
+migration-bundle/
+
+# 編輯器／系統
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Claude Code 本機設定
+.claude/

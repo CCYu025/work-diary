@@ -1,0 +1,48 @@
+﻿<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>工作日誌｜靜態預覽</title>
+  <link rel="stylesheet" href="preview.css">
+  <script src="preview.js" defer></script>
+</head>
+<body>
+  <header class="preview-bar">
+    <div class="preview-brand"><span class="preview-mark" aria-hidden="true"></span><strong>工作日誌預覽</strong></div>
+    <form class="preview-controls" aria-label="預覽控制列">
+      <label>版面方案
+        <select name="layout">
+          <option value="A">A · 分組側欄</option>
+          <option value="B">B · 頂部切換</option>
+          <option value="C">C · 圖示軌</option>
+        </select>
+      </label>
+      <label>畫面
+        <select name="screen">
+          <option value="personal-today">個人－今天</option>
+          <option value="personal-todos">個人－待辦</option>
+          <option value="personal-logs">個人－日誌</option>
+          <option value="production-dashboard">產線－儀表板</option>
+          <option value="production-records">產線－紀錄列表</option>
+          <option value="production-new">產線－新增紀錄</option>
+          <option value="production-calendar">產線－日曆</option>
+        </select>
+      </label>
+      <label>寬度
+        <select name="width">
+          <option value="desktop">桌面 · 滿版</option>
+          <option value="mobile">手機 · 375px</option>
+        </select>
+      </label>
+      <label>色彩
+        <select name="theme">
+          <option value="light">淺色</option>
+          <option value="dark">深色</option>
+        </select>
+      </label>
+    </form>
+  </header>
+  <div id="stage"><div id="app"></div></div>
+</body>
+</html>
