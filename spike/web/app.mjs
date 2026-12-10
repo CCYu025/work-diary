@@ -6,6 +6,7 @@ const $ = id => document.getElementById(id);
 const prefix = 'work-diary-spike:' + location.pathname + ':';
 const setupKey = prefix + 'setup';
 const photoKey = prefix + 'photos';
+const PHOTOS_PER_REQUEST = 5;
 let pendingCode = null;
 let settings = JSON.parse(localStorage.getItem(setupKey) ?? '{}');
 let busy = false;
@@ -140,7 +141,10 @@ bind('run-concurrency', 'concurrency', () => measureConcurrency(api()));
 async function upload(send, date, name, { full, thumb }) {
   const [base64, thumbBase64] = await Promise.all([toBase64(full), toBase64(thumb)]);
   const result = await send({ action: 'uploadPhoto', date, name, base64, thumbBase64 });
-  return { ...checked(result), uploadMs: result.roundTripMs };
+  return {
+    ...checked(result), uploadMs: result.roundTripMs,
+    driveWriteMs: result.timing.driveWriteMs, indexMs: result.timing.indexMs,
+  };
 }
 
 let selected;
@@ -190,8 +194,27 @@ bind('generate', 'photo', async () => {
 });
 
 async function fetchImages(items) {
-  const data = checked(await api()({ action: 'getPhotos', items }));
-  return data.map(({ base64, ...fields }) => ({ ...fields, blob: fromBase64(base64) }));
+  const send = api();
+  const batches = [];
+  for (let start = 0; start < items.length; start += PHOTOS_PER_REQUEST) {
+    batches.push(items.slice(start, start + PHOTOS_PER_REQUEST));
+  }
+  const loaded = await Promise.all(batches.map(async batch => {
+    try {
+      const response = await send({ action: 'getPhotos', items: batch });
+      const photos = checked(response).map(({ base64, ...fields }, i) =>
+        fields.error ? { ...batch[i], error: fields.error } : { ...fields, blob: fromBase64(base64) });
+      const { roundTripMs, timing: { indexMs, fetchMs } } = response;
+      return { photos, timing: { count: batch.length, roundTripMs, indexMs, fetchMs } };
+    } catch (error) {
+      return { photos: batch.map(item => ({ ...item, error: { message: errorText(error) } })), timing: { count: batch.length } };
+    }
+  }));
+  const results = loaded.flatMap(batch => batch.photos);
+  return {
+    photos: results.filter(photo => !photo.error), errors: results.filter(photo => photo.error),
+    batches: loaded.map(batch => batch.timing),
+  };
 }
 
 async function readAndRenderCache(items, container) {
@@ -205,12 +228,15 @@ async function readAndRenderCache(items, container) {
 bind('run-cache', 'cache', async () => {
   const items = galleryItems('thumb');
   const started = performance.now();
-  const photos = await fetchImages(items);
+  const { photos, errors, batches } = await fetchImages(items);
   await renderImages($('gallery'), photos);
   const networkMs = performance.now() - started;
-  await saveImages(settings.url, photos);
-  const cacheMs = await readAndRenderCache(items, $('gallery'));
-  return { count: items.length, networkMs, cacheMs, pass: networkMs < 3000 && cacheMs < 300 };
+  if (photos.length) await saveImages(settings.url, photos);
+  const cacheMs = errors.length ? null : await readAndRenderCache(items, $('gallery'));
+  return {
+    count: items.length, loaded: photos.length, networkMs, cacheMs, batches, errors,
+    pass: !errors.length && networkMs < 3000 && cacheMs < 300,
+  };
 });
 
 bind('read-cache', 'cache', async () => {
@@ -223,10 +249,11 @@ async function withCachedImages(items) {
   const cached = await cachedImages(settings.url, items);
   const missing = cached.filter(photo => !photo.blob).map(({ date, name, kind }) => ({ date, name, kind }));
   if (!missing.length) return cached;
-  const loaded = await fetchImages(missing);
-  await saveImages(settings.url, loaded);
+  const { photos, errors } = await fetchImages(missing);
+  if (photos.length) await saveImages(settings.url, photos);
+  if (errors.length) throw Error('有 ' + errors.length + ' 張照片讀取失敗：' + errors[0].error.message);
   let i = 0;
-  return cached.map(item => item.blob ? item : loaded[i++]);
+  return cached.map(item => item.blob ? item : photos[i++]);
 }
 
 bind('view-full', 'cache', async () => {

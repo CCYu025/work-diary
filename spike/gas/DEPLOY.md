@@ -30,4 +30,14 @@ DriveApp 需要 Drive scope 才能寫入指定資料夾、搬動檔案和使用�
 
 裝置每次都以 `DEV_` 記錄驗證。唯讀請求超過 12 小時才更新獨立的 `SEEN_` 使用時間，在下一次該裝置發送 Drive 寫入時合併回 `DEV_`。五分鐘快取只保存使用時間，撤銷時清除。
 
-如在 Drive 介面手動重新命名或移動已快取的資料夾或固定檔案，請先暫停 TEST 請求，再清除相關的 `ID_` 指令碼屬性，讓下次請求按路徑重新驗證。已刪除或進垃圾桶的項目會自動重新解析。
+## 照片索引
+
+更新 TEST API 站後，以部署者帳號重新授權新增的外部要求權限。照片下載透過 Apps Script 呼叫 Drive API v3。若 Drive API 尚未啟用，請為 Apps Script 專案啟用。使用預設 Cloud 專案時，可在 Apps Script 的「服務」加入 Drive API。
+
+使用 README 的 TEST 環境變數，在專案根目錄執行下列指令，把既有原圖和縮圖建入 `system/photo-index.json`。
+
+```sh
+node --input-type=module -e "import { createApi, checked } from './spike/web/lib.mjs'; console.log(checked(await createApi(process.env.SPIKE_API_URL, process.env.SPIKE_TOKEN)({ action: 'rebuildPhotoIndex' })))"
+```
+
+如在 Drive 介面手動搬動、改名或替換照片或資料夾，請先暫停 TEST 請求，清除相關的 `ID_` 指令碼屬性，再執行 `rebuildPhotoIndex`，完成後恢復量測。

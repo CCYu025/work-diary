@@ -60,7 +60,7 @@ test('註冊 → ping → 原樣 seed/bootstrap → 並發樣式去重 → 同�
   const photo = name => ({ date, name, kind: 'thumb' });
   assert.equal(b.ok('getPhotos', { items: [photo(second.name)] })[0].base64, base64);
   b.error('BAD_REQUEST', 'getPhotos', { items: Array.from({ length: 21 }, () => photo(second.name)) });
-  b.error('BAD_REQUEST', 'getPhotos', { items: [photo('../camera.jpg')] });
+  assert.equal(b.ok('getPhotos', { items: [photo('../camera.jpg')] })[0].error.code, 'BAD_REQUEST');
   b.append('deleted', { photos: [first.name], deleted: true });
   b.error('CONFLICT', 'deletePhoto', first);
   assert.deepEqual(b.ok('orphanScan', { dryRun: true }).candidates, []);
@@ -70,7 +70,7 @@ test('註冊 → ping → 原樣 seed/bootstrap → 並發樣式去重 → 同�
   b.properties.delete('MAINTENANCE');
   assert.deepEqual(b.ok('orphanScan', { dryRun: true }).candidates, [second, third]);
   assert.deepEqual(b.ok('orphanScan', { dryRun: false }).trashed, [second, third]);
-  b.error('NOT_FOUND', 'getPhotos', { items: [photo(second.name)] });
+  assert.equal(b.ok('getPhotos', { items: [photo(second.name)] })[0].error.code, 'NOT_FOUND');
   assert.equal(b.ok('getPhotos', { items: [photo(first.name)] }).length, 1);
   assert.equal(b.folder('system', 'logs').files().length, 2);
   assert.equal(b.state.calls.filter(call => call.service === 'log').length, 2);
@@ -213,14 +213,14 @@ test('照片換日期的資料寫入失敗時，原圖與縮圖都搬回', () =>
   b.state.failWrite = fileName => fileName === 'data.json';
   b.error('CORRUPT', 'moveDate', fields);
   for (const kind of ['full', 'thumb']) {
-    assert.equal(b.ok('getPhotos', { items: [{ date, name, kind }] }).length, 1);
-    b.error('NOT_FOUND', 'getPhotos', { items: [{ date: fields.toDate, name, kind }] });
+    assert.equal(b.ok('getPhotos', { items: [{ date, name, kind }] })[0].base64, base64);
+    assert.equal(b.ok('getPhotos', { items: [{ date: fields.toDate, name, kind }] })[0].error.code, 'NOT_FOUND');
   }
   assert.equal(b.production().records.at(-1).date, date);
   b.state.failWrite = () => false;
   assert.equal(b.ok('moveDate', fields).updatedRecords, 1);
   assert.equal(b.production().records.at(-1).date, fields.toDate);
-  assert.equal(b.ok('getPhotos', { items: [{ date: fields.toDate, name, kind: 'thumb' }] }).length, 1);
+  assert.equal(b.ok('getPhotos', { items: [{ date: fields.toDate, name, kind: 'thumb' }] })[0].base64, base64);
 });
 
 test('圖片超出 TEST 父層或捷徑時拒絕讀取，壞產線檔拒絕清理', () => {
@@ -229,11 +229,12 @@ test('圖片超出 TEST 父層或捷徑時拒絕讀取，壞產線檔拒絕清�
   const { name } = b.upload();
   const dir = b.folder('production', '照片', '20260110');
   const file = dir.getFilesByName(name).next();
+  b.properties.delete('PHOTO_INDEX_REV');
   file.parents.push(b.outside);
-  b.error('BAD_REQUEST', 'getPhotos', { items: [{ date, name, kind: 'full' }] });
+  assert.equal(b.ok('getPhotos', { items: [{ date, name, kind: 'full' }] })[0].error.code, 'BAD_REQUEST');
   file.parents.pop();
   file.blob.mimeType = 'application/vnd.google-apps.shortcut';
-  b.error('BAD_REQUEST', 'getPhotos', { items: [{ date, name, kind: 'full' }] });
+  assert.equal(b.ok('getPhotos', { items: [{ date, name, kind: 'full' }] })[0].error.code, 'BAD_REQUEST');
   b.folder('production').getFilesByName('data.json').next().setContent('{}');
   b.error('CORRUPT', 'orphanScan', { dryRun: false });
   assert.equal(file.isTrashed(), false);
@@ -259,6 +260,161 @@ function measured(b, action, request) {
     locks: counts(b, 'lock').tryLock ?? 0,
   };
 }
+
+const photoIndex = b => JSON.parse(b.folder('system').getFilesByName('photo-index.json').next().getBlob().getDataAsString());
+const photoItem = (photo, kind = 'full') => ({ ...photo, kind });
+
+test('照片索引在上傳、換日期、刪除及真正清理後與 Drive 同步', () => {
+  const b = backend();
+  b.seed('production');
+  const photo = b.upload();
+  const key = photo.date + '/' + photo.name;
+  const entry = {
+    full: b.folder('production', '照片', photo.date).getFilesByName(photo.name).next().id,
+    thumb: b.folder('production', '縮圖', photo.date).getFilesByName(photo.name).next().id,
+    createdAt: b.state.now,
+  };
+  assert.deepEqual(photoIndex(b), { [key]: entry });
+  const duplicate = measured(b, 'uploadPhoto', { date, name: photo.name, base64, thumbBase64: base64 });
+  assert.equal(duplicate.response.data.name, 'camera-1.jpg');
+  assert.equal(duplicate.drive.getFilesByName, 2);
+  assert.equal(duplicate.drive.getParents, undefined);
+  assert.equal(duplicate.locks, 1);
+  const toDate = '2026-01-11';
+  const moved = b.ok('moveDate', { fromDate: date, toDate, name: photo.name });
+  const newKey = moved.date + '/' + photo.name;
+  assert.equal(photoIndex(b)[key], undefined);
+  assert.deepEqual(photoIndex(b)[newKey], entry);
+  b.ok('deletePhoto', moved);
+  assert.equal(photoIndex(b)[newKey], undefined);
+
+  b.state.now += day;
+  const orphan = duplicate.response.data;
+  const orphanKey = orphan.date + '/' + orphan.name;
+  assert.deepEqual(b.ok('orphanScan', { dryRun: true }).candidates, [orphan]);
+  assert.ok(photoIndex(b)[orphanKey]);
+  assert.deepEqual(b.ok('orphanScan', { dryRun: false }).trashed, [orphan]);
+  assert.deepEqual(photoIndex(b), {});
+});
+
+test('索引缺項時依路徑解析，下一次 Drive 寫入時補齊兩種檔案', () => {
+  const b = backend();
+  const existing = b.upload();
+  const name = 'legacy.jpg';
+  const photo = { date: existing.date, name };
+  const full = b.folder('production', '照片', photo.date).createFile(name, 'legacy full', 'image/jpeg');
+  const thumb = b.folder('production', '縮圖', photo.date).createFile(name, 'legacy thumb', 'image/jpeg');
+  const key = photo.date + '/' + name;
+  assert.equal(photoIndex(b)[key], undefined);
+  const miss = measured(b, 'getPhotos', { items: [photoItem(photo, 'thumb')] });
+  assert.ok(miss.drive.getFilesByName && miss.drive.getParents);
+  assert.equal(miss.locks, 0);
+  assert.equal(miss.response.data[0].base64, Buffer.from('legacy thumb').toString('base64'));
+  assert.equal(photoIndex(b)[key], undefined);
+  b.ok('writeRaw', { workspace: 'system', text: '{}', baseRev: null });
+  assert.deepEqual(photoIndex(b)[key], { full: full.id, thumb: thumb.id, createdAt: full.createdAt });
+  assert.deepEqual(measured(b, 'getPhotos', { items: [photoItem(photo, 'thumb')] }).drive, {});
+});
+
+test('getPhotos 隔離 HTTP 錯誤與無效的用戶端 fileId', () => {
+  const b = backend();
+  const first = b.upload();
+  const second = b.upload('good.jpg');
+  const outside = b.outside.createFile('outside.jpg', 'outside contents', 'image/jpeg');
+  const failed = photoIndex(b)[first.date + '/' + first.name].full;
+  b.state.fetchStatus = id => id === failed ? 503 : null;
+  b.error('BAD_REQUEST', 'getPhotos', { fileId: outside.id, items: [photoItem(second)] });
+  const result = measured(b, 'getPhotos', {
+    items: [photoItem(first), { ...photoItem(second), fileId: outside.id }, photoItem(second)],
+  });
+  assert.equal(result.response.data[0].error.code, 'PHOTO_FETCH');
+  assert.equal(result.response.data[1].error.code, 'BAD_REQUEST');
+  assert.equal(result.response.data[2].base64, base64);
+  assert.deepEqual(counts(b, 'fetch'), { fetchAll: 1 });
+  assert.equal(b.state.calls.find(call => call.service === 'fetch').key, 2);
+
+  const tampered = photoIndex(b);
+  tampered[second.date + '/' + second.name].full = outside.id;
+  b.folder('system').getFilesByName('photo-index.json').next().setContent(JSON.stringify(tampered));
+  b.cache.clear();
+  assert.equal(b.ok('getPhotos', { items: [photoItem(second)] })[0].base64, base64);
+});
+
+test('getPhotos 在 fetchAll 傳輸層擲錯時隔離單張故障', () => {
+  const b = backend();
+  const first = b.upload();
+  const good = b.upload('good.jpg');
+  const failed = photoIndex(b)[first.date + '/' + first.name].full;
+  b.state.fetchStatus = id => {
+    if (id === failed) throw Error('fake transport error');
+    return null;
+  };
+  const result = b.ok('getPhotos', { items: [photoItem(first), photoItem(good)] });
+  assert.equal(result[0].error.code, 'PHOTO_FETCH');
+  assert.equal(result[1].base64, base64);
+});
+
+test('rebuildPhotoIndex 鎖內重建實際照片路徑並保留只有其中一種檔案的項目', () => {
+  const b = backend();
+  const original = b.upload();
+  const fullDir = b.folder('production', '照片', original.date);
+  const thumbDir = b.folder('production', '縮圖', original.date);
+  const removed = fullDir.getFilesByName(original.name).next();
+  const remaining = thumbDir.getFilesByName(original.name).next();
+  removed.setTrashed(true);
+  b.state.now += 100;
+  const onlyFull = fullDir.createFile('new.jpg', 'legacy', 'image/jpeg');
+  thumbDir.createFile('shortcut.jpg', 'shortcut', 'application/vnd.google-apps.shortcut');
+  const probe = measured(b, 'rebuildPhotoIndex');
+  assert.equal(probe.locks, 1);
+  assert.deepEqual(probe.response.data, { count: 2 });
+  assert.deepEqual(photoIndex(b), {
+    [original.date + '/' + original.name]: { full: null, thumb: remaining.id, createdAt: remaining.createdAt },
+    [original.date + '/' + onlyFull.name]: { full: onlyFull.id, thumb: null, createdAt: onlyFull.createdAt },
+  });
+  assert.equal(b.ok('getPhotos', { items: [photoItem(original)] })[0].error.code, 'NOT_FOUND');
+});
+
+test('索引寫入失敗後停用舊索引，下一次照片寫入按 Drive 重建', () => {
+  const b = backend();
+  b.seed('production');
+  const photo = b.upload();
+  b.state.failWrite = name => name === 'photo-index.json';
+  b.error('CORRUPT', 'deletePhoto', photo);
+  assert.equal(b.ok('getPhotos', { items: [photoItem(photo)] })[0].error.code, 'NOT_FOUND');
+  b.state.failWrite = () => false;
+  const newPhoto = b.upload('new.jpg');
+  assert.deepEqual(Object.keys(photoIndex(b)), [newPhoto.date + '/' + newPhoto.name]);
+});
+
+test('索引超過 100 KB 時直接讀 Drive 且不把索引放入 ScriptCache', () => {
+  const b = backend();
+  const start = b.upload();
+  const dir = b.folder('production', '照片', start.date);
+  for (let i = 0; i < 160; i++) dir.createFile('相'.repeat(220) + i + '.jpg', 'legacy', 'image/jpeg');
+  assert.equal(b.ok('rebuildPhotoIndex').count, 161);
+  const revision = b.properties.get('PHOTO_INDEX_REV');
+  assert.equal(b.cache.has('PHOTO:' + revision), false);
+  const probe = measured(b, 'getPhotos', { items: [photoItem(start, 'thumb')] });
+  assert.deepEqual(probe.drive, { getFileById: 1, isTrashed: 1, getBlob: 1 });
+  assert.deepEqual(counts(b, 'fetch'), { fetchAll: 1 });
+  assert.equal(probe.response.data[0].base64, base64);
+});
+
+test('20 張命中索引的縮圖只用一次 fetchAll，不呼叫 DriveApp', t => {
+  const b = backend();
+  const items = Array.from({ length: 20 }, (_, i) => photoItem(b.upload('thumb-' + i + '.jpg'), 'thumb'));
+  b.state.costs.fetchAll = 42;
+  const probe = measured(b, 'getPhotos', { items });
+  assert.deepEqual(probe.drive, {});
+  assert.deepEqual(counts(b, 'fetch'), { fetchAll: 1 });
+  assert.equal(b.state.calls.find(call => call.service === 'fetch').key, 20);
+  assert.equal(probe.locks, 0);
+  assert.equal(probe.response.timing.fetchMs, 42);
+  assert.equal(probe.response.timing.indexMs, 0);
+  assert.equal(probe.response.data.filter(photo => photo.base64 === base64).length, 20);
+  t.diagnostic('20 thumbnails: DriveApp=0, fetchAll=1');
+});
 
 test('12 小時內不寫裝置時間，超過後讀取仍不取鎖且撤銷會清除快取', () => {
   const b = backend();
@@ -322,10 +478,10 @@ test('熱路徑以 fakes 量出 Drive、Properties 和鎖的呼叫次數', () =>
     ['bootstrap', undefined, { getFileById: 2, isTrashed: 2, getBlob: 2 }, { getProperty: 4 }, 0],
     ['readRaw', { workspace }, { getFileById: 1, isTrashed: 1, getBlob: 1 }, { getProperty: 3 }, 0],
     ['writeRaw', { workspace, text, baseRev: rev }, { getFileById: 1, isTrashed: 1, getBlob: 1, setContent: 1 },
-      { getProperty: 3 }, 1],
+      { getProperty: 4 }, 1],
     ['appendTestRecord', record, { getFileById: 1, isTrashed: 1, getBlob: 1, setContent: 1 },
-      { getProperty: 5, setProperty: 2, getProperties: 1, deleteProperty: 1 }, 1],
-    ['appendTestRecord', record, {}, { getProperty: 4 }, 1],
+      { getProperty: 6, setProperty: 2, getProperties: 1, deleteProperty: 1 }, 1],
+    ['appendTestRecord', record, {}, { getProperty: 5 }, 1],
   ];
   for (const [action, input, drive, properties, locks] of expected) {
     const result = measured(b, action, input);

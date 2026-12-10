@@ -106,7 +106,7 @@ export async function measureS11(api) {
   };
   const missing = async photos => {
     const responses = await Promise.all(photoItems(photos).map(item => api({ action: 'getPhotos', items: [item] })));
-    return responses.every(response => !response.ok && response.error?.code === 'NOT_FOUND');
+    return responses.every(response => (response.ok ? response.data[0]?.error : response.error)?.code === 'NOT_FOUND');
   };
 
   try {

@@ -22,7 +22,7 @@ export function createFakes() {
   const state = {
     now: Date.parse('2026-01-10T00:00:00Z'), locked: false, timeout: false,
     owner: true, activeEmail: 'owner' + '@' + 'example.com', failWrite: () => false,
-    failPropertyWrite: () => false, calls: [], costs: {},
+    failPropertyWrite: () => false, fetchStatus: () => null, calls: [], costs: {},
   };
   const properties = new Map();
   const cache = new Map();
@@ -97,7 +97,33 @@ export function createFakes() {
   properties.set('ROOT_FOLDER_ID', root.id);
   properties.set('PAGES_ORIGIN', 'https://example.github.io');
   properties.set('PAGES_PATH', '/spike/');
+  function available(node) {
+    return !node.trashed && node.parents.every(available);
+  }
+
   const services = {
+    ScriptApp: {
+      getOAuthToken() {
+        record('script', 'getOAuthToken');
+        return 'fake-drive-token';
+      },
+    },
+    UrlFetchApp: {
+      fetchAll(requests) {
+        record('fetch', 'fetchAll', requests.length);
+        return requests.map(request => {
+          const url = new URL(request.url);
+          const match = /^\/drive\/v3\/files\/([^/]+)$/.exec(url.pathname);
+          if (url.origin !== 'https://www.googleapis.com' || !match || url.search !== '?alt=media'
+            || request.headers.Authorization !== 'Bearer fake-drive-token' || !request.muteHttpExceptions
+            || request.followRedirects !== false) throw Error('unexpected fake Drive request');
+          const id = decodeURIComponent(match[1]);
+          const file = nodes.get(id);
+          const status = state.fetchStatus(id) ?? (file instanceof File && available(file) ? 200 : 404);
+          return { getResponseCode: () => status, getContent: () => [...(file?.blob?.bytes ?? [])] };
+        });
+      },
+    },
     Date: class extends Date {
       constructor(...args) { super(...(args.length ? args : [state.now])); }
       static now() { return state.now; }
@@ -167,6 +193,7 @@ export function createFakes() {
         },
         put(key, value, seconds) {
           record('cache', 'put', key);
+          if (Buffer.byteLength(value) > 100 * 1024) throw Error('fake cache value too large');
           cache.set(key, { value, expiresAt: state.now + seconds * 1000 });
         },
         remove(key) {
