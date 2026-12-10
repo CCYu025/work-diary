@@ -8,7 +8,7 @@
 - 規格：[`spec.md`](spec.md) v0.2。
 - 下一步是 **M0 spike**（spec §6）。
 - 預覽第 1 輪（`preview/`）是本機版的三種版面方案，已被「啟動頁加手機優先」取代。顧問意見見 [`reviews/2026-12-10-預覽第1輪-顧問審查.md`](reviews/2026-12-10-預覽第1輪-顧問審查.md)，第 2 輪預覽要逐條修正。
-- 本資料夾還不是 git repo。等使用者建立 GitHub 組織後再建 repo。
+- repo：<https://github.com/CCYu025/work-diary>（公開）。Pages 用個人帳號，不另開組織（使用者 12-10）。
 
 ## 已完成的里程碑與 PR
 
@@ -16,13 +16,10 @@
 
 ## 下一步
 
-1. **等使用者**：
-   - 建立免費 GitHub 組織（網址會是 `<組織名>.github.io`）。
-   - 決定 repo 名稱。
-2. 建 repo，第一個 commit 放 docs 與 repo-scan。推送前連 git 歷史一起掃，確認沒有個資。
-3. 建立 TEST 用的雲端硬碟資料夾與 Apps Script 專案（「工作日誌 backend (TEST)」），放範例資料。
-4. Codex 製作 spike（最小前端頁＋後端），逐項跑 S1–S15。需要 iPhone 的項目（S1、S2、S6、S7、S8、S15）請使用者實測。
-5. spike 通過後：第 2 輪預覽（啟動頁、手機優先、修正預覽顧問意見）→ 顧問審查 → 使用者確認 → M1。
+1. repo-scan 與一鍵驗證指令（隨 spike 一起由 Codex 做）。
+2. 建立 TEST 用的雲端硬碟資料夾與 Apps Script 專案（「工作日誌 backend (TEST)」），放範例資料。
+3. Codex 製作 spike（最小前端頁＋後端），逐項跑 S1–S15。需要 iPhone 的項目（S1、S2、S6、S7、S8、S15）請使用者實測。
+4. spike 通過後：第 2 輪預覽（啟動頁、手機優先、修正預覽顧問意見）→ 顧問審查 → 使用者確認 → M1。
 
 ## 角色
 
