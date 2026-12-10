@@ -6,7 +6,11 @@
 
 - **M0 規劃**：架構已定，見 [ADR 0001](adr/0001-雲端架構.md)：GitHub Pages ＋ Apps Script ＋ Google 雲端硬碟上的 JSON，不用試算表。
 - 規格：[`spec.md`](spec.md) v0.2。
-- 下一步是 **M0 spike**（spec §6）。
+- **M0 spike 進行中**（spec §6），分支 `m0/spike`。
+  - A 輪完成：TEST 後端已部署（ID 與網址只記在本機 `local/paths.md`），`npm run verify` 已建立。
+  - 桌機實測（12-10）：S1 熱 p95 1.6 秒；S3 驗權杖 10–108 ms；S4 位元組一致，真實大小下伺服器讀 0.5–0.9 秒、寫約 2 秒；S5 五筆並發加重複 requestId 全對。
+  - 教訓：第一版把所有請求包在鎖內、驗權杖走雲端硬碟，慢到 6–9 秒；改為「鎖只包寫入、權杖與去重存指令碼屬性、ID 快取」。
+  - 待做：Pages 上線 → iPhone 實測 S1、S2、S6、S7、S8；S10、S11；B 輪 S9、S13、S15；期末 L2。
 - 預覽第 1 輪（`preview/`）是本機版的三種版面方案，已被「啟動頁加手機優先」取代。顧問意見見 [`reviews/2026-12-10-預覽第1輪-顧問審查.md`](reviews/2026-12-10-預覽第1輪-顧問審查.md)，第 2 輪預覽要逐條修正。
 - repo：<https://github.com/CCYu025/work-diary>（公開）。Pages 用個人帳號，不另開組織（使用者 12-10）。
 
