@@ -6,6 +6,7 @@ on:
     branches: [main, m0/spike]
     paths:
       - 'spike/web/**'
+      - 'preview2/**'
       - '.github/workflows/pages.yml'
 
 permissions:
@@ -27,8 +28,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/configure-pages@v5
+      - name: Assemble Pages site
+        run: |
+          mkdir -p _site/preview
+          cp -a spike/web/. _site/
+          cp -a preview2/. _site/preview/
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: spike/web/
+          path: _site/
       - uses: actions/deploy-pages@v4
         id: deployment
