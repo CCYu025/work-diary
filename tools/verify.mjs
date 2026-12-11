@@ -22,7 +22,7 @@ check('repo-scan', () => {
 });
 
 check('unit-tests', () => {
-  const result = spawnSync(process.execPath, ['--test', '--test-reporter=tap', 'spike/**/*.test.mjs', 'tools/**/*.test.mjs'], {
+  const result = spawnSync(process.execPath, ['--test', '--test-reporter=tap', 'spike/**/*.test.mjs', 'tools/**/*.test.mjs', 'preview2/**/*.test.mjs'], {
     cwd: new URL('../', import.meta.url),
     encoding: 'utf8',
   });
@@ -84,7 +84,12 @@ check('preview2', () => {
       errors.push({ file: 'index.html', message: 'Missing resource: ' + reference });
     }
   }
-  if (/https?:\/\//i.test(html)) errors.push({ file: 'index.html', message: 'External URL' });
+  const csp = /http-equiv="Content-Security-Policy" content="([^"]*)"/i.exec(html)?.[1];
+  const connections = csp?.split(';').map(value => value.trim()).find(value => value.startsWith('connect-src '));
+  const spike = readFileSync(new URL('../spike/web/index.html', import.meta.url), 'utf8');
+  if (!connections || !spike.includes(connections + ';') || /https?:\/\//i.test(html.replace(connections, ''))) {
+    errors.push({ file: 'index.html', message: 'Unexpected external URL or CSP' });
+  }
 
   const data = readFileSync(new URL('data.mjs', dir), 'utf8');
   if (/[^\s"'<>@]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/i.test(data)) {

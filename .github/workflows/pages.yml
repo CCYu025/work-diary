@@ -30,9 +30,10 @@ jobs:
       - uses: actions/configure-pages@v5
       - name: Assemble Pages site
         run: |
-          mkdir -p _site/preview
+          mkdir -p _site/preview _site/spike/web
           cp -a spike/web/. _site/
           cp -a preview2/. _site/preview/
+          cp spike/web/{lib,photos}.mjs _site/spike/web/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site/

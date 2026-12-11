@@ -8,7 +8,7 @@ const tone = status => ({ '進行中': 'accent', '等待中': 'warning', '完成
 const taskViews = ['未完成', '已結束', '全部'];
 const reportRanges = ['今天', '本週', '上週', '本月', '自訂'];
 const reportNames = { '今天': '日報', '本週': '週報', '上週': '週報', '本月': '月報', '自訂': '報表' };
-const projectNames = ctx => [...new Set([...projects, ...ctx.extraProjects, ...ctx.logs.map(item => item.project), ...ctx.todos.map(item => item.project)])];
+const projectNames = ctx => [...new Set([...(ctx.projects ?? projects), ...ctx.extraProjects, ...ctx.logs.map(item => item.project), ...ctx.todos.map(item => item.project)])];
 const pressed = value => 'role="button" aria-pressed="' + value + '"';
 
 function dueLabel(item, today) {
@@ -67,7 +67,9 @@ function quickForm(ctx) {
 }
 
 function today(ctx) {
-  const pending = ctx.todos.filter(item => !closed(item));
+  const pending = ctx.todos.filter(item => !closed(item)).sort((a, b) =>
+    Number(Boolean(b.due && b.due < ctx.day)) - Number(Boolean(a.due && a.due < ctx.day)) ||
+    (a.due || '9999').localeCompare(b.due || '9999') || (a.created || '').localeCompare(b.created || '') || a.id - b.id);
   return `${heading('今天', `${fullDate(ctx.day)} · ${weekday(ctx.day)}`)}
     <div class="today-grid">
       ${panel('快速記一筆', quickForm(ctx), '', 'quick-panel')}
@@ -76,7 +78,8 @@ function today(ctx) {
         <div class="row-list">${pending.length ? pending.map(item => taskRow(ctx, item, true)).join('') : empty('沒有未完成待辦。')}</div>
         <div class="panel-foot">${link('#/p/todos', '看全部待辦 ' + icon('arrow'), 'button text')}</div>`,
   button(icon('plus') + '新增', 'todo-edit', { write: true, tone: 'small' }), 'pending-panel')}
-      ${panel('今天的紀錄', `<div class="row-list">${logRows(ctx.logs.filter(item => item.date === ctx.day))}</div>`, '', 'daily-panel')}
+      ${panel('今天的紀錄', `<div class="row-list">${logRows(ctx.logs.filter(item => item.date === ctx.day).sort((a, b) =>
+    (a.start || '99:99').localeCompare(b.start || '99:99') || a.id - b.id))}</div>`, '', 'daily-panel')}
     </div>`;
 }
 
@@ -231,6 +234,21 @@ export function personalAction(ctx, action, value) {
 export function personalInput(ctx, target, kind) {
   if (kind === 'change' && target.matches('[data-todo-check]')) {
     const item = ctx.todos.find(todo => todo.id === Number(target.dataset.todoCheck));
+    if (ctx.path === '/p/today') {
+      const status = target.checked ? '完成' : '未開始';
+      target.checked = item.status === '完成';
+      const change = (baseUpdatedAt, nextStatus, undo = false) =>
+        ctx.live.write({ action: 'setTodoStatus', id: item.id, status: nextStatus, baseUpdatedAt },
+          (snapshot, result) => Object.assign(snapshot.personal.todos.find(todo => todo.id === item.id),
+            { status: nextStatus, done: result.done, updatedAt: result.updatedAt }),
+          result => {
+            ctx.render();
+            if (undo) ctx.toast('已復原');
+            else ctx.toast('已勾完成', '復原', () => change(result.updatedAt, item.status, true));
+          });
+      void change(item.updatedAt ?? null, status);
+      return;
+    }
     const previous = { status: item.status, completed: item.completed };
     Object.assign(item, { status: target.checked ? '完成' : '未開始', completed: target.checked ? ctx.day : '' });
     ctx.render();
@@ -261,9 +279,18 @@ export function personalSubmit(ctx, form) {
     case 'quick': {
       const day = values.get('date');
       const project = values.get('project');
-      form.reset();
-      setQuickProject(ctx, project);
-      ctx.toast('已記到 ' + shortDate(day));
+      const log = { date: day, project, content: values.get('title'), start: values.get('start'),
+        end: values.get('end'), issue: values.get('note') };
+      void ctx.live.write({ action: 'addLog', log }, (snapshot, result) => {
+        if (!snapshot.personal.logs.some(item => item.id === result.id)) {
+          snapshot.personal.logs.push({ date: day, project: project.trim(), content: log.content.trim(),
+            start: log.start || null, end: log.end || null, note: log.issue.trim(),
+            id: result.id, updatedAt: result.updatedAt });
+        }
+      }, () => {
+        ctx.render({ resetForm: true });
+        ctx.toast('已記到 ' + shortDate(day));
+      });
       break;
     }
     case 'project': {
@@ -281,7 +308,7 @@ export function personalSubmit(ctx, form) {
     case 'todo':
     case 'log':
       ctx.closeModal();
-      ctx.toast('已示意儲存');
+      ctx.toast('此操作為預覽，資料不會儲存');
       break;
     default: return false;
   }

@@ -2,7 +2,7 @@
 
 在 Google 雲端硬碟新建空的 TEST 根資料夾，另外建一個獨立的 TEST Apps Script 專案。兩個 TEST 網頁部署使用同一個 Apps Script 專案，共用指令碼屬性和鎖。
 
-1. 在 `spike/gas/` 內，把 `.clasp.json.example` 複製成 `.clasp.json`，填入 TEST 專案的 Script ID。`.claspignore` 只允許上傳 manifest 和兩份 Apps Script 程式。
+1. 在 `spike/gas/` 內，把 `.clasp.json.example` 複製成 `.clasp.json`，填入 TEST 專案的 Script ID。`.claspignore` 只允許上傳 manifest 和 Apps Script 後端程式。
 2. 在 Apps Script 的「專案設定 → 指令碼屬性」填入下表設定。
 3. 在 `appsscript.json` 保持 `webapp.executeAs` 為 `USER_DEPLOYING`，先設 `webapp.access` 為 `MYSELF`。從此目錄執行 `clasp push`，在 Apps Script 編輯器選 `initializeTest` 並執行一次，依 Google 提示用部署者帳號授權 Drive 與帳號信箱存取。確認空的工作區資料夾已建立。
 4. 執行 `clasp version "M0 TEST 註冊站"`，記下版本號。以 `clasp deploy --versionNumber <VERSION> --description "M0 TEST 註冊站"` 建立一個新部署，記下它的執行網址。
@@ -13,8 +13,9 @@
 | --- | --- |
 | `ROOT_FOLDER_ID` | 空的 TEST 根資料夾 ID |
 | `PAGES_ORIGIN` | GitHub Pages 的 HTTPS origin，比如 `https://example.github.io` |
-| `PAGES_PATH` | 測試頁路徑，從斜線開始，比如 `/work-diary/` |
+| `PAGES_PATH` | 驗證前端使用 `/work-diary/preview/` |
 | `API_URL` | TEST API 站的 HTTPS `/exec` 網址。選填，設定後註冊連結會帶入此網址並在 Pages 自動註冊。 |
+| `ENV` | 使用 `TEST` 啟用驗證前端與自動量測 API |
 | `MAINTENANCE` | 可選，設定為 `1` 時暫停孤兒清理 |
 | `ENROLL_CODES` | 由程式管理，包含一次性註冊碼的雜湊與期限 |
 
@@ -29,6 +30,12 @@ DriveApp 需要 Drive scope 才能寫入指定資料夾、搬動檔案和使用�
 3. 分別更新原有的註冊站和 API 站部署至對應 access 的新版本，再重跑 bench。舊 Drive 狀態檔會留在原處，既有註冊與去重改用 Script Properties。
 
 裝置每次都以 `DEV_` 記錄驗證。唯讀請求超過 12 小時才更新獨立的 `SEEN_` 使用時間，在下一次該裝置發送 Drive 寫入時合併回 `DEV_`。五分鐘快取只保存使用時間，撤銷時清除。
+
+## 驗證前端更新 TEST
+
+暫停 TEST 寫入，保留既有根資料夾、`PAGES_ORIGIN`、`API_URL` 與部署網址，將 `ENV` 設成 `TEST`，`PAGES_PATH` 改成 `/work-diary/preview/`。上傳這次後端程式後，以各自的 access 設定建立新版本並更新兩個既有部署。已完成照片索引版部署的專案可沿用授權、權杖與範例資料。這次更新沿用原有的 OAuth scope，已初始化的 TEST 專案可直接更新版本。
+
+先確認 Pages 能載入驗證前端，再從註冊站發新碼驗證入口。若既有 TEST 的照片還沒建索引，先依下節重建。
 
 ## 照片索引
 

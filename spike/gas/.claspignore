@@ -2,3 +2,6 @@
 !appsscript.json
 !main.js
 !lib.js
+!validate.js
+!diary.js
+!metrics.js

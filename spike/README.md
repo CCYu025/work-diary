@@ -6,7 +6,7 @@
 
 在 GitHub repo 的「Settings → Pages → Build and deployment」把 Source 設為「GitHub Actions」。若 `github-pages` 環境已限制部署分支，請在「Settings → Environments → github-pages」允許 `main` 和 `m0/spike`。
 
-預設分支有這份 workflow 後，可在「Actions → Pages → Run workflow」選擇分支手動執行。也可由含 `spike/web/**` 變更的 `main` 或 `m0/spike` 推送觸發。部署完成後，可在該次執行的 `github-pages` 環境連結或「Settings → Pages → Visit site」取得網址。網站以 `/work-diary/` 為根路徑。TEST Apps Script 的 `PAGES_ORIGIN` 填該網址的 origin，`PAGES_PATH` 填 `/work-diary/`。
+預設分支有這份 workflow 後，可在「Actions → Pages → Run workflow」選擇分支手動執行。也可由含 `spike/web/**` 或 `preview2/**` 變更的 `main` 或 `m0/spike` 推送觸發。部署完成後，可在該次執行的 `github-pages` 環境連結或「Settings → Pages → Visit site」取得網址。網站以 `/work-diary/` 為根路徑。TEST Apps Script 的 `PAGES_ORIGIN` 填該網址的 origin，`PAGES_PATH` 填 `/work-diary/preview/`。Pages 根目錄與驗證前端共用裝置註冊設定。
 
 ## 開始量測
 
@@ -44,6 +44,17 @@ node spike/tools/bench.mjs
 ```
 
 第二個指令跑 S1、S3、S4、S5，將 JSON 印到終端並另存到已忽略的 `spike/results/`。桌機門檻為 S1 熱啟動 p95 < 2 秒、S3 < 100 ms、S4 讀寫各 < 4 秒，加上 S5 五個請求成功且去重正確。超過門檻或 API 回錯會回非零代碼。S4 和 S5 的伺服器 timing 可查看 `driveReadMs`、`driveWriteMs` 和鎖等待；4G 的驗收仍以 iPhone 結果為準。
+
+## 驗證前端自動量測
+
+驗證前端會在裝置上累積量測，再批次寫入 TEST 的 `system/logs/metrics-<YYYYMMDD>.jsonl`。使用上節的兩個環境變數讀回台北當天的數據；可傳入日期讀取指定天。
+
+```sh
+node spike/tools/metrics.mjs
+node spike/tools/metrics.mjs 2026-12-11
+```
+
+各 action 的 p50、p95 與最大值使用往返時間。照片另列每張壓縮與上傳合計。
 
 ## S10 舊 App 讀取相容性
 

@@ -125,6 +125,161 @@ test('清理候選在預覽後有變動時，寫入掃描不會丟棄任何照�
   assert.equal(b.ok('getPhotos', { items: [first, second].map(photo => ({ ...photo, kind: 'full' })) }).length, 2);
 });
 
+test('addLog 沿用個人欄位和 ID，requestId 可安全重送，S10 格式與未知欄位保留', () => {
+  const b = backend();
+  b.properties.set('ENV', 'TEST');
+  const seed = JSON.parse(fixture('personal'));
+  seed.extra = { value: '保留' };
+  b.ok('seed', { workspace: 'personal', text: JSON.stringify(seed) });
+  const log = { date, project: ' 新專案 ', content: ' 範例工作 ', start: ' 08:00 ', end: '09:00', issue: ' 計畫 ' };
+  const details = { requestId: 'log-1', log };
+  const created = b.ok('addLog', details);
+  assert.deepEqual(b.ok('addLog', details), created);
+  b.error('BAD_REQUEST', 'addLog', { ...details, requestId: 'bad-log', log: { ...log, end: '07:00' } });
+  b.error('BAD_REQUEST', 'addLog', { ...details, requestId: 'bad-date', log: { ...log, date: '2026-02-30' } });
+  const { text } = b.ok('readRaw', { workspace: 'personal' });
+  const data = JSON.parse(text);
+  assert.equal(data.logs.length, seed.logs.length + 1);
+  assert.deepEqual(data.extra, seed.extra);
+  assert.deepEqual(data.logs.at(-1), { id: Math.max(...seed.logs.map(item => item.id)) + 1, date,
+    project: '新專案', content: '範例工作', start: '08:00', end: '09:00', note: '計畫', updatedAt: null });
+  assert.equal(text, b.gas.formatPersonal(data, { now: data._meta.savedAt }));
+  assert.equal(text.charCodeAt(0), 123);
+});
+
+test('setTodoStatus 自動填台北完成日、清空完成日、檢查 CONFLICT 並去重', () => {
+  const b = backend();
+  b.properties.set('ENV', 'TEST');
+  b.seed('personal');
+  b.state.now = Date.parse('2026-01-10T19:00:00Z');
+  const initial = JSON.parse(fixture('personal')).todos.find(item => item.status !== '完成');
+  const fields = { requestId: 'todo-1', id: initial.id, baseUpdatedAt: initial.updatedAt ?? null, status: '完成' };
+  const first = b.ok('setTodoStatus', fields);
+  assert.deepEqual(b.ok('setTodoStatus', fields), first);
+  assert.equal(first.done, '2026-01-11');
+  b.error('CONFLICT', 'setTodoStatus', { ...fields, requestId: 'outdated' });
+  b.error('BAD_REQUEST', 'setTodoStatus', { ...fields, requestId: 'bad-status', baseUpdatedAt: first.updatedAt, status: '錯誤' });
+  const second = b.ok('setTodoStatus', { ...fields, requestId: 'todo-2', baseUpdatedAt: first.updatedAt, status: '等待中' });
+  assert.equal(second.done, null);
+  assert.ok(second.updatedAt > first.updatedAt);
+  const { text } = b.ok('readRaw', { workspace: 'personal' });
+  const data = JSON.parse(text);
+  assert.deepEqual(data.todos.find(item => item.id === initial.id),
+    { ...initial, status: '等待中', done: null, updatedAt: second.updatedAt });
+  assert.equal(text, b.gas.formatPersonal(data, { now: data._meta.savedAt }));
+});
+
+test('addRecord 依舊驗證規則拒絕錯誤值與錯日期／未索引照片，S10 格式不變', () => {
+  const b = backend();
+  b.properties.set('ENV', 'TEST');
+  b.seed('production');
+  const { name } = b.upload();
+  const record = { date, time: '08:00', duration: '16', equipment: ' 開放新設備 ', problem: ' 模擬問題 ',
+    photos: [name, name], shift: null, severity: null, status: null,
+    photoCaptions: { [name]: ' 說明 ', 'unused.jpg': '移除' }, id: 9000, deleted: true };
+  b.error('BAD_REQUEST', 'addRecord', { requestId: 'missing-photo', record: { ...record, photos: ['absent.jpg'] } });
+  b.error('BAD_REQUEST', 'addRecord', { requestId: 'wrong-date', record: { ...record, date: '2026-01-11' } });
+  b.error('BAD_REQUEST', 'addRecord', { requestId: 'time', record: { ...record, time: '8:00' } });
+  b.error('BAD_REQUEST', 'addRecord', { requestId: 'duration', record: { ...record, duration: '7.5' } });
+  const revisionName = 'PHOTO_INDEX_REV_202601';
+  const revision = b.properties.get(revisionName);
+  b.properties.delete(revisionName);
+  b.error('BAD_REQUEST', 'addRecord', { requestId: 'unindexed-photo', record });
+  b.properties.set(revisionName, revision);
+  const first = b.ok('addRecord', { requestId: 'record-1', record });
+  assert.deepEqual(b.ok('addRecord', { requestId: 'record-1', record }), first);
+  const { text } = b.ok('readRaw', { workspace: 'production' });
+  const data = JSON.parse(text);
+  assert.equal(data.records.length, 6);
+  assert.deepEqual(data.records.at(-1), { id: 6, date, shift: '早', time: '08:00', duration: 16,
+    equipment: '開放新設備', category: '其他', problem: '模擬問題', severity: '嚴重', action: '', rootCause: null,
+    status: '待處理', productCode: null, materialCategory: null, photos: [name], updatedAt: null, deleted: false,
+    deletedAt: null, photoCaptions: { [name]: '說明' } });
+  assert.equal(text, b.gas.formatProduction(data, { now: data._meta.exportedAt }));
+});
+
+test('setRecordStatus 只驗證狀態，接受舊欄位、檢查 CONFLICT 並去重', () => {
+  const b = backend();
+  b.properties.set('ENV', 'TEST');
+  const seed = JSON.parse(fixture('production'));
+  const row = seed.records[0];
+  Object.assign(row, { time: '9:30', duration: 0, futureField: '保留' });
+  b.ok('seed', { workspace: 'production', text: JSON.stringify(seed) });
+  const fields = { requestId: 'status-1', id: row.id, status: '已解決', baseUpdatedAt: row.updatedAt ?? null };
+  const first = b.ok('setRecordStatus', fields);
+  assert.deepEqual(b.ok('setRecordStatus', fields), first);
+  b.error('CONFLICT', 'setRecordStatus', { ...fields, requestId: 'outdated' });
+  b.error('BAD_REQUEST', 'setRecordStatus', { ...fields, requestId: 'bad', status: '錯誤', baseUpdatedAt: first.updatedAt });
+  assert.deepEqual(b.production().records[0], { ...row, status: '已解決', updatedAt: first.updatedAt });
+});
+
+test('新寫入在 Drive 已儲存但去重結果未寫完時會復原', () => {
+  const b = backend();
+  b.properties.set('ENV', 'TEST');
+  b.seed('personal');
+  const fields = { requestId: 'lost-response', log: { date, project: '範例', content: '復原測試' } };
+  b.state.failPropertyWrite = key => key.startsWith('REQ_');
+  b.error('CORRUPT', 'addLog', fields);
+  b.state.failPropertyWrite = () => false;
+  b.ok('addLog', fields);
+  const { text } = b.ok('readRaw', { workspace: 'personal' });
+  assert.equal(JSON.parse(text).logs.filter(item => item.content === '復原測試').length, 1);
+});
+
+test('有 requestId 的照片上傳可去重，放棄可先到且不能刪除已參照的照片', () => {
+  const b = backend();
+  b.seed('production');
+  b.properties.set('ENV', 'TEST');
+  const fields = { date, name: 'retry.jpg', base64, thumbBase64: base64, requestId: 'photo-1' };
+  const discard = requestId => b.ok('deletePhoto', { date, name: fields.name, requestId: 'remove-' + requestId, uploadRequestId: requestId });
+  const first = b.ok('uploadPhoto', fields);
+  assert.deepEqual(b.ok('uploadPhoto', fields), first);
+  discard(fields.requestId);
+  assert.equal(b.ok('getPhotos', { items: [{ ...first, kind: 'thumb' }] })[0].error.code, 'NOT_FOUND');
+  discard('not-uploaded');
+  b.error('CONFLICT', 'uploadPhoto', { ...fields, requestId: 'not-uploaded' });
+  const attached = b.ok('uploadPhoto', { ...fields, requestId: 'attached' });
+  b.append('attachment', { photos: [attached.name], deleted: true });
+  b.error('CONFLICT', 'deletePhoto', { ...attached, requestId: 'remove-attached', uploadRequestId: 'attached' });
+});
+
+test('驗證前端與新增 action 限 TEST，仍先驗證裝置權杖', () => {
+  const b = backend();
+  b.seed('personal');
+  b.seed('production');
+  b.properties.set('ENV', 'PROD');
+  assert.equal(b.send({ action: 'bootstrap', preview: true }).error.code, 'AUTH');
+  b.error('BAD_REQUEST', 'bootstrap', { preview: true });
+  b.error('BAD_REQUEST', 'addLog', { requestId: 'prod', log: { date, project: '範例', content: '範例' } });
+  b.error('BAD_REQUEST', 'readMetrics', { date });
+  assert.equal(b.ok('readRaw', { workspace: 'personal' }).text, fixture('personal'));
+});
+
+test('metrics 獨立於資料鎖，依台北日追加和去重，拒絕禁用欄位與任意字串', () => {
+  const b = backend();
+  b.properties.set('ENV', 'TEST');
+  const at = '2026-01-10T16:00:00.000Z';
+  const entry = { at, action: 'uploadPhoto', roundTripMs: 1100, serverTiming: { authMs: 10, uploadMs: 700 },
+    ok: true, errorCode: null, online: true, connection: '4g', standalone: true, ua: 'iPhone iOS 18.2.1',
+    originalBytes: 1000, compressedBytes: 500, compressMs: 30, width: 120, height: 200 };
+  const log = (requestId, ...entries) => b.ok('logMetrics', { requestId, entries });
+  b.state.timeout = true;
+  assert.deepEqual(log('metrics-1', entry), { appended: 1 });
+  assert.deepEqual(log('metrics-1', entry), { appended: 0 });
+  const other = { ...entry, at: '2026-01-10T15:59:59.000Z' };
+  assert.deepEqual(log('metrics-2', other, entry), { appended: 1 });
+  assert.deepEqual(b.ok('readMetrics', { date: '2026-01-11' }).entries, [entry]);
+  assert.deepEqual(b.ok('readMetrics', { date }).entries, [other]);
+  for (const [key, value] of Object.entries({ token: 'forbidden', content: 'forbidden', photo: 'forbidden',
+    ua: 'iPhone Safari', errorCode: 'forbidden', serverTiming: { extra: 2 } })) {
+    b.error('BAD_REQUEST', 'logMetrics', { requestId: 'invalid', entries: [{ ...entry, [key]: value }] });
+  }
+  const file = b.folder('system', 'logs').getFilesByName('metrics-20260111.jsonl').next();
+  assert.equal(file.getBlob().getDataAsString(), JSON.stringify(entry) + '\n');
+  assert.equal(b.send({ action: 'readMetrics', date }).error.code, 'AUTH');
+  assert.equal(b.send({ action: 'logMetrics', requestId: 'test', entries: [entry] }).error.code, 'AUTH');
+});
+
 test('S11 bench 用假 Google 服務跑完清理與換日期', async () => {
   const b = backend();
   b.seed('production');

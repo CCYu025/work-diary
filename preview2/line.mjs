@@ -2,6 +2,9 @@
 import { weekStart } from './personal.mjs';
 import { badge, button, empty, escape, field, fullDate, heading, icon, input, link, options, panel, photo, segments,
   shortDate, textarea, url, weekday } from './ui.mjs';
+import { liveRoute } from './live.mjs';
+import { discardPhotos, loadThumbnails, openOriginal, photoPickers, pickPhotos,
+  updateUploadFields, uploadedPhotoFields, uploadPhoto } from './live-photos.mjs';
 
 const recordsPath = '/l/records';
 const sampleDay = '2026-12-11';
@@ -13,6 +16,12 @@ const pressed = value => 'role="button" aria-pressed="' + value + '"';
 const statusBadge = status => badge(status, statusTones[statuses.indexOf(status)]);
 const severityBadge = severity => badge(severity, severityTones[severities.indexOf(severity)]);
 const recordDate = record => record.date + ' ' + record.time;
+const choices = (ctx, key) => {
+  if (!liveRoute(ctx)) return key === 'equipment' ? equipment : categories;
+  const base = key === 'equipment' ? Object.keys(ctx.equipmentMap) : ['其他'];
+  return [...new Set([...base, ...ctx.records.map(record => record[key]).filter(Boolean)])];
+};
+const localTime = () => new Date().toTimeString().slice(0, 5);
 const filterNames = ['status', 'severity', 'equipment', 'category', 'from', 'to', 'q', 'cause', 'photos'];
 const sortKeys = { date: recordDate, equipment: item => item.equipment, category: item => item.category,
   severity: item => severities.indexOf(item.severity), status: item => statuses.indexOf(item.status),
@@ -22,9 +31,9 @@ function getScope(params) {
   return scopes.includes(params.get('range')) ? params.get('range') : '全部';
 }
 
-function scopeDates(scope) {
-  if (scope === '本週') return { from: weekStart(sampleDay), to: sampleDay };
-  if (scope === '本月') return { from: sampleDay.slice(0, 8) + '01', to: sampleDay };
+function scopeDates(scope, day = sampleDay) {
+  if (scope === '本週') return { from: weekStart(day), to: day };
+  if (scope === '本月') return { from: day.slice(0, 8) + '01', to: day };
   return {};
 }
 
@@ -199,7 +208,8 @@ function filterTags(ctx) {
 function filters(ctx) {
   const p = ctx.params;
   const quick = ['今天', '本週', '本月'].map(label => {
-    const { from, to } = label === '今天' ? { from: sampleDay, to: sampleDay } : scopeDates(label);
+    const day = liveRoute(ctx) ? ctx.day : sampleDay;
+    const { from, to } = label === '今天' ? { from: day, to: day } : scopeDates(label, day);
     const next = new URLSearchParams(p);
     next.delete('open');
     next.set('from', from);
@@ -212,7 +222,7 @@ function filters(ctx) {
       <div class="filter-group"><strong>處理狀態</strong>${recordSegments(ctx, 'status', statuses, '處理狀態')}</div>
       <div class="filter-group"><strong>嚴重度</strong>${recordSegments(ctx, 'severity', severities, '嚴重度')}</div>
       <div class="form-grid filter-disclosures">
-        ${multiFilter(ctx, 'equipment', equipment, '設備')}${multiFilter(ctx, 'category', categories, '分類')}
+        ${multiFilter(ctx, 'equipment', choices(ctx, 'equipment'), '設備')}${multiFilter(ctx, 'category', choices(ctx, 'category'), '分類')}
         <details class="multi-filter" data-multi="dates" ${ctx.filterOpen.has('dates') || p.has('from') || p.has('to') ? 'open' : ''}>
           <summary>日期區間</summary>
           <div class="filter-group date-filter"><div class="form-grid">
@@ -254,7 +264,7 @@ function recordResults(ctx, items = sortedRecords(ctx)) {
   return `<div class="results-head"><h2>紀錄列表</h2><span class="muted">${items.length} 筆</span></div>
     <div class="record-columns" aria-label="排序欄位">${sort}<span class="desktop-only"></span></div>
     <div class="row-list">${items.length ? items.map(record => `<article class="record-row">
-      ${link(recordUrl(ctx, record.id), `<span class="record-date tabular">${shortDate(record.date)} <small>${record.time}</small></span>
+      ${link(recordUrl(ctx, record.id), `<span class="record-date tabular">${shortDate(record.date)} <small>${escape(record.time)}</small></span>
         <strong class="record-equipment">${escape(record.equipment)}</strong>
         <span class="record-problem"><strong>${escape(record.problem)}</strong><small>${escape(record.category)}</small></span>
         <span class="record-severity">${severityBadge(record.severity)}</span>
@@ -266,7 +276,8 @@ function recordResults(ctx, items = sortedRecords(ctx)) {
 }
 
 function recordDetail(ctx, record, items) {
-  const [code, material] = equipmentMap[record.equipment] || [];
+  const connected = liveRoute(ctx);
+  const [code, material] = connected ? [record.productCode, record.materialCategory] : equipmentMap[record.equipment] || [];
   const index = items.findIndex(item => item.id === record.id);
   const previous = index > 0 ? items[index - 1] : null;
   const next = index >= 0 ? items[index + 1] : null;
@@ -276,15 +287,15 @@ function recordDetail(ctx, record, items) {
     <header class="panel-head detail-head"><div><p class="eyebrow">紀錄詳情 · #${record.id}</p><h2 id="detail-title">${escape(record.equipment)} · ${escape(record.category)}</h2></div>
       ${button(icon('close') + '<span class="sr-only">關閉詳情</span>', 'detail-close', { tone: 'icon-button' })}</header>
     <div class="detail-body">
-      ${ctx.offline || ctx.error ? `<div class="detail-mobile-notice">${ctx.notice()}</div>` : ''}
+      ${connected || ctx.offline || ctx.error ? `<div class="detail-mobile-notice">${ctx.notice()}</div>` : ''}
       <div class="actions spread"><div class="segments">${step(previous, '上一筆')}${step(next, '下一筆')}</div>
         <span class="muted tabular">${index >= 0 ? `${index + 1} / ${items.length}` : '篩選範圍外'}</span></div>
       <h3 class="detail-problem">${escape(record.problem)}</h3>
       <div class="row-meta">${severityBadge(record.severity)}${record.repeats > 1 ? badge('重複發生 ×' + record.repeats, 'warning') : ''}</div>
       ${record.updated ? `<p class="muted">已編輯 ${escape(record.updated)}</p>` : ''}
       <dl class="facts">
-        <div><dt>發生時間</dt><dd>${fullDate(record.date)} ${record.time} · ${record.shift}班</dd></div>
-        <div><dt>耗時</dt><dd>${record.minutes} 分鐘</dd></div>
+        <div><dt>發生時間</dt><dd>${escape(fullDate(record.date))} ${escape(record.time)} · ${escape(record.shift)}班</dd></div>
+        <div><dt>耗時</dt><dd>${escape(record.minutes ?? '—')} 分鐘</dd></div>
         <div><dt>品號</dt><dd>${escape(code || '—')}</dd></div><div><dt>原料類別</dt><dd>${escape(material || '—')}</dd></div>
       </dl>
       <section class="detail-group"><h3>處理狀態</h3>${segments(statuses, record.status, '快速切換處理狀態', (label, active) =>
@@ -293,15 +304,21 @@ function recordDetail(ctx, record, items) {
       ${record.cause ? `<section class="detail-group"><h3>根本原因</h3><p>${escape(record.cause)}</p></section>` :
     `<form data-form="cause"><fieldset class="detail-group bare" data-write><legend class="sr-only">根本原因</legend>
       ${textarea('根本原因', 'cause', '', 'required placeholder="輸入根本原因"')}
-      <button type="submit" class="button">儲存根本原因</button>
+      <button type="submit" class="button">儲存根本原因（預覽）</button>
     </fieldset></form>`}
       <section class="detail-group"><h3>照片 <small>${record.photos.length} 張</small></h3>
-        ${record.photos.length ? `<div class="photo-grid">${record.photos.map((caption, i) =>
+        ${record.photos.length && connected ? `<div id="live-gallery"><div class="photo-grid">${record.photos.map((name, index) => {
+          const caption = record.photoCaptions?.[name] ?? '';
+          return `<figure>${button(`<span class="live-thumb" data-live-thumb="${index}">載入縮圖…</span>`, 'photo-lightbox',
+            { value: index, tone: 'photo-hit', attributes: `aria-label="查看原圖 ${escape(caption || name)}"` })}
+            ${caption ? '<figcaption>' + escape(caption) + '</figcaption>' : ''}</figure>`;
+        }).join('')}</div>${button('重試縮圖', 'thumb-retry', { tone: 'small', attributes: 'hidden' })}</div>` :
+          record.photos.length ? `<div class="photo-grid">${record.photos.map((caption, i) =>
     button(photo(caption), 'photo-lightbox', { value: i, tone: 'photo-hit', attributes: `aria-label="放大 ${escape(caption)}"` })).join('')}</div>` : '<p class="muted">無照片</p>'}
       </section>
-      <div class="actions">${link(url('/l/new', { edit: record.id }), '編輯', 'button primary', 'data-write')}
+      <div class="actions">${link(url('/l/new', { edit: record.id }), '編輯（預覽）', 'button primary', 'data-write')}
         ${link(url('/l/new', { copy: record.id }), '複製為新紀錄', 'button', 'data-write')}
-        ${button('刪除到回收桶', 'record-trash', { value: record.id, write: true, tone: 'danger-outline' })}</div>
+        ${button('刪除到回收桶（預覽）', 'record-trash', { value: record.id, write: true, tone: 'danger-outline' })}</div>
     </div></aside>`;
 }
 
@@ -322,6 +339,7 @@ function severityHint(minutes) {
 }
 
 function formPhotos(ctx) {
+  if (liveRoute(ctx)) return uploadedPhotoFields(ctx);
   return ctx.photos.length ? `<div class="photo-grid form-photos">${ctx.photos.map((caption, index) =>
     `<div class="form-photo">${photo('已上傳 · 示意')}${input('圖片說明 ' + (index + 1), 'caption-' + index, caption)}
       ${button('移除照片', 'photo-remove', { value: index, tone: 'small', write: true })}</div>`).join('')}</div>` :
@@ -329,10 +347,11 @@ function formPhotos(ctx) {
 }
 
 function dateField(ctx, record) {
-  const locked = ctx.photos.length > 0;
-  const date = record.date || sampleDay;
+  const connected = liveRoute(ctx);
+  const locked = (connected ? ctx.uploads : ctx.photos).length > 0;
+  const date = record.date || (connected ? ctx.day : sampleDay);
   return `<details class="date-disclosure" ${ctx.dateDisclosure ? 'open' : ''} id="date-disclosure">
-    <summary><span id="date-summary">${fullDate(date)}${record.time ? ' · ' + record.time : ''}</span>
+    <summary><span id="date-summary">${escape(fullDate(date))}${record.time ? ' · ' + escape(record.time) : ''}</span>
       <span id="date-lock" class="muted" ${locked ? '' : 'hidden'}>${icon('lock')}照片已鎖定日期</span></summary>
     <div class="form-grid">
       ${input('日期', 'date', date, 'date', locked ? 'readonly required' : 'required')}
@@ -341,21 +360,31 @@ function dateField(ctx, record) {
   </details>`;
 }
 
-function mapping(name) {
-  const [code, material] = equipmentMap[name] || [];
+function mapping(ctx, name, record) {
+  const map = liveRoute(ctx) ? ctx.equipmentMap : equipmentMap;
+  const [code, material] = record && record.id ? [record.productCode, record.materialCategory]
+    : Object.hasOwn(map, name) ? map[name] : [];
   return `<div class="form-grid">${input('品號 · 唯讀', 'code', code || '—', 'text', 'readonly')}
     ${input('原料類別 · 唯讀', 'material', material || '—', 'text', 'readonly')}</div>`;
 }
 
 function recordForm(ctx) {
-  const edit = ctx.records.find(record => record.id === Number(ctx.params.get('edit')));
+  const connected = liveRoute(ctx);
+  const edit = ctx.previewEdit ?? ctx.records.find(record => record.id === Number(ctx.params.get('edit')));
   const copy = ctx.records.find(record => record.id === Number(ctx.params.get('copy')));
-  const record = edit || (copy ? { ...copy, date: sampleDay } : { time: '08:30' });
+  const starting = connected ? { date: ctx.day, time: localTime() } : { date: sampleDay, time: '08:30' };
+  const record = edit || (copy ? { ...starting, ...Object.fromEntries(
+    ['category', 'severity', 'minutes', 'problem', 'handling', 'cause'].map(key => [key, copy[key]])) } : starting);
   const title = edit ? '編輯紀錄' : '新增紀錄';
   const suggestion = severityHint(record.minutes);
   const back = edit ? url(recordsPath, { open: edit.id }) : '#/l/records';
   const categorySelect = field('問題分類', `<select name="category">
-    <option value="">請選擇</option>${options(categories, record.category)}</select>`);
+    <option value="">請選擇</option>${options(choices(ctx, 'category'), record.category)}</select>`);
+  const equipmentField = connected ? field('設備', `<input name="equipment" list="equipment-options" value="${escape(record.equipment)}" required>
+    <datalist id="equipment-options">${options(choices(ctx, 'equipment'), record.equipment)}</datalist>`)
+    : field('設備', `<select name="equipment" required><option value="">請選擇</option>${options(equipment, record.equipment)}</select>`);
+  const categoryField = connected ? field('問題分類', `<input name="category" list="category-options" value="${escape(record.category)}">
+    <datalist id="category-options">${options(choices(ctx, 'category'), record.category)}</datalist>`) : categorySelect;
   return `${heading(title, copy && !edit ? '複製自紀錄 #' + copy.id : '')}
     ${ctx.offline ? '<div class="notice" role="status">表單草稿已保存 · 示意</div>' : ''}
     <form class="stack" data-form="record" data-dirty-form>
@@ -363,10 +392,10 @@ function recordForm(ctx) {
         ${panel('基本資料', `<div class="form-body">${dateField(ctx, record)}
           <div class="form-grid">${field('班別', `<select name="shift">${['早', '中', '晚'].map(shift =>
     `<option value="${shift}" ${shift === record.shift ? 'selected' : ''}>${shift}班</option>`).join('')}</select>`)}
-          ${field('設備', `<select name="equipment" required><option value="">請選擇</option>${options(equipment, record.equipment)}</select>`)}</div>
-          <div id="mapping-preview">${mapping(record.equipment)}</div></div>`,
+          ${equipmentField}</div>
+          <div id="mapping-preview">${mapping(ctx, record.equipment, edit)}</div></div>`,
   button('從過去紀錄帶入', 'past-records', { tone: 'small', write: true }))}
-        ${panel('異常內容', `<div class="form-body">${categorySelect}
+        ${panel('異常內容', `<div class="form-body">${categoryField}
           <p class="form-hint" id="category-hint" ${record.category ? 'hidden' : ''}>沒填會存成「其他」</p>
           ${textarea('問題描述', 'problem', record.problem, 'required placeholder="描述發生的狀況"')}
           <div class="form-grid">${input('耗時（分鐘）', 'minutes', record.minutes, 'number', 'min="1" step="1" inputmode="numeric" required')}
@@ -376,11 +405,11 @@ function recordForm(ctx) {
         ${panel('處理情形', `<div class="form-body">${textarea('處理', 'handling', record.handling)}
           ${textarea('根本原因（選填）', 'cause', record.cause)}</div>`)}
         ${panel('照片', `<div class="form-body">
-          <p class="muted">選檔後立即顯示上傳示意。有照片時日期會鎖定。</p>
+          <p class="muted">${connected ? '選擇或拍攝後立即壓縮上傳，照片會鎖定日期。' : '選檔後立即顯示上傳示意。有照片時日期會鎖定。'}</p>
           <div id="form-photos">${formPhotos(ctx)}</div>
-          ${field('選擇照片', '<input type="file" name="photos" accept="image/*" multiple>')}
+          ${connected ? photoPickers() : field('選擇照片', '<input type="file" name="photos" accept="image/*" multiple>')}
         </div>`)}
-        <div class="actions end">${link(back, '取消', 'button')}<button type="submit" class="button primary">${edit ? '儲存修改' : '儲存紀錄'}</button></div>
+        <div class="actions end">${link(back, '取消', 'button')}${connected ? button('清除', 'live-clear', { write: true }) : ''}<button type="submit" class="button primary">${edit ? '儲存修改' : '儲存紀錄'}</button></div>
       </fieldset>
       ${ctx.offline ? link(back, '返回紀錄', 'button') : ''}
     </form>`;
@@ -462,8 +491,23 @@ function trashPage(ctx) {
 export const lineViews = { '/l/dashboard': dashboard, '/l/records': recordsPage, '/l/new': recordForm, '/l/calendar': calendarPage,
   '/l/print': printPage, '/l/equipment': equipmentPage, '/l/trash': trashPage };
 
+function commonProblems(records) {
+  const groups = new Map();
+  for (const record of records) {
+    const key = JSON.stringify([record.category, record.problem]);
+    const group = groups.get(key);
+    if (!group) groups.set(key, { record, count: 1 });
+    else {
+      group.count++;
+      if (recordDate(record) > recordDate(group.record)) group.record = record;
+    }
+  }
+  return [...groups.values()].sort((a, b) => b.count - a.count || recordDate(b.record).localeCompare(recordDate(a.record)))
+    .map(group => group.record);
+}
+
 function pastList(ctx, mode) {
-  const items = mode === '常見問題' ? ctx.records.filter(item => item.repeats > 1) :
+  const items = mode === '常見問題' ? (liveRoute(ctx) ? commonProblems(ctx.records) : ctx.records.filter(item => item.repeats > 1)) :
     [...ctx.records].sort((a, b) => recordDate(b).localeCompare(recordDate(a))).slice(0, 5);
   return `<div class="segments" role="group" aria-label="帶入來源">${['最近紀錄', '常見問題'].map(label =>
     button(label, 'past-mode', { value: label, attributes: pressed(label === mode) })).join('')}</div>
@@ -495,15 +539,45 @@ export function lineAction(ctx, action, value) {
       ctx.closeDetail();
       break;
     case 'detail-status':
+      if (liveRoute(ctx)) {
+        const record = current();
+        if (record.status === value) break;
+        void ctx.live.write({ action: 'setRecordStatus', id: record.id, status: value, baseUpdatedAt: record.updatedAt ?? null },
+          (snapshot, result) => Object.assign(snapshot.production.records.find(item => item.id === record.id),
+            { status: value, updatedAt: result.updatedAt }),
+          () => {
+            ctx.render({ focus: '[data-action="detail-status"][aria-pressed="true"]' });
+            ctx.toast('已更新處理狀態');
+          });
+        break;
+      }
       current().status = value;
       ctx.render({ focus: '[data-action="detail-status"][aria-pressed="true"]' });
       break;
     case 'photo-lightbox': {
+      if (liveRoute(ctx)) {
+        ctx.modal('原圖', '<div class="lightbox" id="live-original"></div>');
+        void openOriginal(ctx, Number(value), document.querySelector('#live-original'));
+        break;
+      }
       const caption = current().photos[Number(value)];
       ctx.modal('照片', '<div class="lightbox">' + photo(caption) + '</div>');
       break;
     }
+    case 'original-retry':
+      void openOriginal(ctx, Number(value), document.querySelector('#live-original'));
+      break;
+    case 'thumb-retry': {
+      const gallery = document.querySelector('#live-gallery');
+      gallery.querySelector('[data-action="thumb-retry"]').hidden = true;
+      void loadThumbnails(ctx, gallery);
+      break;
+    }
     case 'record-trash': {
+      if (liveRoute(ctx)) {
+        ctx.toast('此操作為預覽，資料不會儲存');
+        break;
+      }
       const item = current();
       const index = ctx.records.indexOf(item);
       ctx.records.splice(index, 1);
@@ -527,8 +601,10 @@ export function lineAction(ctx, action, value) {
     case 'past-use': {
       const item = ctx.records.find(record => record.id === Number(value));
       const fields = form().elements;
-      for (const key of ['equipment', 'category', 'problem', 'minutes', 'severity', 'handling', 'cause']) fields[key].value = item[key];
-      document.querySelector('#mapping-preview').innerHTML = mapping(item.equipment);
+      const keys = ['category', 'problem', 'minutes', 'severity', 'handling', 'cause'];
+      if (!liveRoute(ctx)) keys.unshift('equipment');
+      for (const key of keys) fields[key].value = item[key] ?? '';
+      document.querySelector('#mapping-preview').innerHTML = mapping(ctx, fields.equipment.value.trim());
       document.querySelector('#category-hint').hidden = Boolean(item.category);
       showHint(form(), false);
       ctx.dirty = true;
@@ -536,7 +612,27 @@ export function lineAction(ctx, action, value) {
       ctx.toast('已帶入過去紀錄');
       break;
     }
+    case 'live-clear': {
+      if (!ctx.live.canWrite() || !window.confirm('確定清除表單和本次上傳的照片？')) break;
+      const previous = ctx.uploads;
+      ctx.uploads = [];
+      discardPhotos(ctx, previous);
+      ctx.dirty = false;
+      ctx.dateDisclosure = false;
+      if (ctx.params.has('copy')) ctx.go('#/l/new', { replace: true });
+      else ctx.render({ resetForm: true });
+      break;
+    }
+    case 'live-photo-retry':
+      void uploadPhoto(ctx, ctx.uploads[Number(value)]);
+      break;
     case 'photo-remove':
+      if (liveRoute(ctx)) {
+        discardPhotos(ctx, ctx.uploads.splice(Number(value), 1));
+        updateUploadFields(ctx);
+        form().elements.photos.focus();
+        break;
+      }
       ctx.photos.splice(Number(value), 1);
       ctx.dirty = true;
       renderPhotoFields(ctx, form());
@@ -577,6 +673,7 @@ export function lineInput(ctx, target, kind) {
       ctx.go(url(recordsPath, p), { replace: true, redraw: false });
       const detail = document.querySelector('#record-detail');
       if (detail) {
+        for (const image of detail.querySelectorAll('[data-photo-url]')) URL.revokeObjectURL(image.src);
         detail.remove();
         document.querySelector('.record-layout').classList.remove('has-detail');
       }
@@ -591,14 +688,24 @@ export function lineInput(ctx, target, kind) {
   if (form?.dataset.form !== 'record') return;
   const name = target.name;
   if (kind === 'input' && name === 'minutes') showHint(form, true);
-  if (kind === 'change' && name === 'equipment') document.querySelector('#mapping-preview').innerHTML = mapping(target.value);
+  if (kind === 'change' && name === 'equipment') document.querySelector('#mapping-preview').innerHTML = mapping(ctx, target.value.trim());
   if (kind === 'change' && name === 'category') document.querySelector('#category-hint').hidden = Boolean(target.value);
   if (kind === 'change' && ['date', 'time'].includes(name)) {
     const date = form.elements.date.value;
     const time = form.elements.time.value;
     document.querySelector('#date-summary').textContent = fullDate(date) + (time ? ' · ' + time : '');
   }
-  if (kind === 'input' && name.startsWith('caption-')) ctx.photos[Number(name.slice(8))] = target.value;
+  if (kind === 'input' && name.startsWith('caption-')) {
+    const index = Number(name.slice(8));
+    if (liveRoute(ctx)) ctx.uploads[index].caption = target.value;
+    else ctx.photos[index] = target.value;
+  }
+  if (liveRoute(ctx) && kind === 'change' && ['photos', 'camera'].includes(name)) {
+    const files = Array.from(target.files);
+    target.value = '';
+    void pickPhotos(ctx, form, files);
+    return;
+  }
   if (kind === 'change' && name === 'photos' && target.files.length) {
     ctx.photos.push(...Array.from(target.files, () => ''));
     target.value = '';
@@ -611,12 +718,46 @@ export function lineSubmit(ctx, form) {
     case 'cause': {
       const cause = new FormData(form).get('cause').trim();
       if (!cause) return true;
+      if (liveRoute(ctx)) {
+        ctx.toast('此操作為預覽，資料不會儲存');
+        return true;
+      }
       ctx.records.find(item => item.id === Number(ctx.params.get('open'))).cause = cause;
       ctx.render({ focus: '#record-detail' });
       ctx.toast('已示意儲存根本原因');
       return true;
     }
     case 'record': {
+      if (liveRoute(ctx)) {
+        if (ctx.uploads.some(photo => photo.state !== 'ready')) return true;
+        const values = Object.fromEntries(new FormData(form));
+        const { date, shift, time, severity } = values;
+        if (ctx.uploads.some(photo => photo.date !== date)) {
+          ctx.toast('照片日期與紀錄日期不同，請移除後重新上傳。');
+          return true;
+        }
+        const equipment = values.equipment.trim();
+        const [productCode, materialCategory] = Object.hasOwn(ctx.equipmentMap, equipment) ? ctx.equipmentMap[equipment] : [];
+        const record = { date, shift, time, severity, equipment, category: values.category, problem: values.problem,
+          duration: values.minutes, action: values.handling, rootCause: values.cause, productCode: productCode ?? null,
+          materialCategory: materialCategory ?? null, photos: ctx.uploads.map(item => item.name),
+          photoCaptions: Object.fromEntries(ctx.uploads.map(item => [item.name, item.caption])),
+        };
+        void ctx.live.write({ action: 'addRecord', record }, (snapshot, result) => {
+          if (snapshot.production.records.some(item => item.id === result.id)) return;
+          snapshot.production.records.push({ ...record, id: result.id, duration: Number(record.duration),
+            category: record.category.trim() || '其他', problem: record.problem.trim(), action: record.action.trim(),
+            rootCause: record.rootCause.trim() || null, status: '待處理', updatedAt: result.updatedAt });
+        }, result => {
+          ctx.live.forgetUploads(ctx.uploads.map(item => item.requestId));
+          for (const item of ctx.uploads) if (item.url) URL.revokeObjectURL(item.url);
+          ctx.uploads = [];
+          ctx.dirty = false;
+          ctx.go(url(recordsPath, { open: result.id }), { replace: true });
+          ctx.toast('已儲存紀錄');
+        });
+        return true;
+      }
       const id = ctx.params.get('edit');
       ctx.dirty = false;
       if (id) ctx.toast('已示意儲存修改');

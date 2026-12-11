@@ -4,6 +4,20 @@ export function percentile(samples, fraction) {
   return sorted[Math.max(0, Math.ceil(fraction * sorted.length) - 1)];
 }
 
+export function spikeSetupKey(pathname) {
+  return 'work-diary-spike:' + pathname.replace(/index\.html$/, '') + ':setup';
+}
+
+export function loadSpikeSettings(storage, pathname) {
+  const key = spikeSetupKey(pathname);
+  const legacy = 'work-diary-spike:' + pathname.replace(/index\.html$/, '') + 'index.html:setup';
+  try {
+    return JSON.parse(storage.getItem(key) ?? storage.getItem(legacy) ?? '{}') ?? {};
+  } catch {
+    return {};
+  }
+}
+
 export function parseEnrollment(hash) {
   const params = new URLSearchParams(hash.replace(/^#/, ''));
   if (!params.has('enroll') && !params.has('api')) return null;
@@ -36,7 +50,7 @@ export function apiUrl(value) {
 
 export function createApi(url, token) {
   const endpoint = apiUrl(typeof url === 'string' ? url.trim() : url);
-  return async fields => {
+  return async (fields, options = {}) => {
     const start = performance.now();
     // Apps Script ContentService uses a redirect to googleusercontent. Fetch follows it by default.
     const response = await fetch(endpoint, {
@@ -44,6 +58,8 @@ export function createApi(url, token) {
       headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
       body: JSON.stringify({ ...fields, token }),
       credentials: 'omit',
+      keepalive: options.keepalive ?? false,
+      signal: options.signal,
     });
     if (!response.ok) throw new Error('API HTTP ' + response.status);
     const result = await response.json();

@@ -1,14 +1,14 @@
-import { apiUrl, checked, clearEnrollment, createApi, fitSize, newRunId, parseEnrollment, taipeiDay } from './lib.mjs';
+import { apiUrl, checked, clearEnrollment, createApi, fitSize, loadSpikeSettings, newRunId, parseEnrollment, spikeSetupKey, taipeiDay } from './lib.mjs';
 import { measureConcurrency, measurePing, measureRaw } from './measure.mjs';
 import { cachedImages, compressImage, fromBase64, numberedPhoto, renderImages, saveImages, toBase64 } from './photos.mjs';
 
 const $ = id => document.getElementById(id);
 const prefix = 'work-diary-spike:' + location.pathname + ':';
-const setupKey = prefix + 'setup';
+const setupKey = spikeSetupKey(location.pathname);
 const photoKey = prefix + 'photos';
 const PHOTOS_PER_REQUEST = 5;
 let pendingCode = null;
-let settings = JSON.parse(localStorage.getItem(setupKey) ?? '{}');
+let settings = loadSpikeSettings(localStorage, location.pathname);
 let busy = false;
 let reportReady = false;
 $('api-url').value = settings.url ?? '';
@@ -122,6 +122,12 @@ async function saveSettings() {
 }
 
 bind('save-settings', 'settings', saveSettings);
+addEventListener('storage', event => {
+  if ((event.key !== null && event.key !== setupKey) || busy || pendingCode) return;
+  settings = loadSpikeSettings(localStorage, location.pathname);
+  $('api-url').value = settings.url ?? '';
+  show('settings', currentStatus());
+});
 try {
   const enrollment = parseEnrollment(location.hash);
   if (enrollment) {

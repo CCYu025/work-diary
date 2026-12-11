@@ -2,6 +2,8 @@
 import { button, escape, heading, icon, link, readPref, url, writePref } from './ui.mjs';
 import { overdueCount, personalAction, personalInput, personalSubmit, personalViews } from './personal.mjs';
 import { lineAction, lineInput, lineSubmit, lineViews } from './line.mjs';
+import { classifyHash, createLive, errorMessage, liveRoute } from './live.mjs';
+import { discardPhotos, loadThumbnails, releasePhotos } from './live-photos.mjs';
 
 const workspaces = {
   p: {
@@ -18,7 +20,13 @@ const workspaces = {
   },
 };
 
-const marker = '<span class="preview-mark">預覽 · 假資料</span>';
+function marker(ctx) {
+  let label = '此頁為預覽，資料不會儲存';
+  if (liveRoute(ctx)) {
+    label = ctx.live.snapshot && !ctx.live.error && !ctx.live.offline() ? '已連線 TEST' : 'TEST';
+  }
+  return '<span class="preview-mark">' + label + '</span>';
+}
 
 function launch(ctx) {
   const last = readPref('workspace');
@@ -45,11 +53,11 @@ function enroll(ctx) {
     <section class="panel enroll-panel"><div class="brand-glyph">${icon('device')}</div>
       <h2>第一次使用要在這台裝置註冊</h2>
       <ol class="enroll-steps">
-        <li><strong>確認身分</strong><span>開啟註冊頁，使用 Google 帳號確認身分。</span></li>
-        <li><strong>取得一次性註冊碼</strong><span>在 10 分鐘內用同一台裝置開啟註冊連結。</span></li>
-        <li><strong>回到工作日誌</strong><span>裝置完成註冊後，即可選擇工作區。</span></li>
+        <li><strong>開啟 TEST 註冊站</strong><span>用這台裝置開啟部署者提供的註冊站，並以部署者的 Google 帳號登入。</span></li>
+        <li><strong>按「發註冊碼」</strong><span>註冊碼有效時間為 10 分鐘。</span></li>
+        <li><strong>按藍色按鈕「前往測試網頁註冊」</strong><span>完成後會回到工作區選擇頁。</span></li>
       </ol>
-      ${button('示意完成註冊', 'enroll-demo', { tone: 'primary', write: true })}
+      ${ctx.live.enrolling ? '<p role="status">正在註冊…</p>' : ctx.live.registered() ? '<p>這台裝置已有 TEST 註冊設定。</p>' : ''}
     </section></main>`;
 }
 
@@ -57,6 +65,18 @@ export const routeTable = Object.freeze({ '/': launch, ...personalViews, ...line
 export const routePaths = Object.freeze(Object.keys(routeTable));
 
 function banner(ctx) {
+  if (liveRoute(ctx)) {
+    if (!ctx.live.registered()) return `<div class="notice" role="status">${icon('device')}<div>
+      <strong>這台裝置還沒註冊</strong> ${link('#/enroll', '裝置註冊', 'button')}</div></div>`;
+    if (ctx.live.offline()) return `<div class="notice" role="status">${icon('lock')}<div><strong>離線唯讀</strong><br>
+      ${ctx.live.snapshot ? '目前顯示這台裝置上次讀取的 TEST 資料。' : '這台裝置還沒有 TEST 資料快取。'}連線後才能寫入。</div></div>`;
+    if (ctx.live.error) return `<div class="notice danger-notice" role="alert">${icon('warning')}<div>
+      ${escape(errorMessage(ctx.live.error))}
+      ${button('重試', 'live-refresh', { tone: 'small' })}
+      ${ctx.live.error.code === 'AUTH' ? link('#/enroll', '裝置註冊', 'button small') : ''}</div></div>`;
+    if (!ctx.live.snapshot) return '<div class="notice" role="status">正在讀取 TEST 資料…</div>';
+    return '';
+  }
   if (ctx.offline) return `<div class="notice" role="status">${icon('lock')}<div><strong>離線唯讀</strong><br>可以查看示意資料，寫入功能在離線時停用。</div></div>`;
   if (ctx.error) return `<div class="notice danger-notice" role="alert">${icon('warning')}<div>
     <strong>讀不到資料</strong><br>請重新整理，或重新註冊已失效的裝置。
@@ -75,7 +95,7 @@ function navItem(ctx, [path, label, symbol]) {
   const isNew = path === '/l/new';
   const content = icon(symbol) + `<span>${label}</span>` + navCount(ctx, path);
   return path ? link(url(path), content, 'nav-item' + (active ? ' selected' : '') + (isNew ? ' nav-new' : ''),
-    (active ? 'aria-current="page" ' : '') + (isNew ? 'data-write' : '')) :
+    active ? 'aria-current="page"' : '') :
     button(content, 'export', { tone: 'nav-item' });
 }
 
@@ -84,8 +104,8 @@ function shell(ctx, content) {
   const isToolPage = space.tools.some(([path]) => path === ctx.path);
   const back = link('#/', icon(space.icon) + `<span>${space.name}</span>`, 'workspace-home', `aria-label="${space.name}，回工作區選擇"`);
   const reports = space.tools.map(item => navItem(ctx, item)).join('');
-  if (ctx.standalone) return marker + `<main id="main" class="main standalone">${content}</main>`;
-  return `${marker}
+  if (ctx.standalone) return marker(ctx) + `<main id="main" class="main standalone">${content}</main>`;
+  return `${marker(ctx)}
     <a class="skip-link" href="#main">跳到內容</a>
     <header class="mobile-header">${back}</header>
     <div class="shell"><aside class="sidebar">
@@ -97,7 +117,7 @@ function shell(ctx, content) {
       <div class="storage-note"><span>資料位置</span><strong>Google 雲端硬碟／${space.name}</strong>${link('#/enroll', '裝置註冊', 'button text')}</div>
     </aside>
     <main id="main" class="main ${ctx.path === '/l/print' ? 'wide' : ''}" tabindex="-1">
-      ${banner(ctx)}${content}
+      ${banner(ctx)}<div id="write-state" role="status"></div>${content}
     </main></div>
     <nav class="bottom-nav" aria-label="${space.name}分頁">
       ${space.pages.map(item => navItem(ctx, item)).join('')}
@@ -107,8 +127,8 @@ function shell(ctx, content) {
 }
 
 function locationState() {
-  const [path, query = ''] = (location.hash.slice(1) || '/').split('?', 2);
-  return { path: Object.hasOwn(routeTable, path) ? path : '/', params: new URLSearchParams(query) };
+  const parsed = classifyHash(location.hash);
+  return { path: Object.hasOwn(routeTable, parsed.path) ? parsed.path : '/', params: parsed.params ?? new URLSearchParams() };
 }
 
 function start() {
@@ -123,34 +143,56 @@ function start() {
   let toastAction;
   let modalTrigger;
   let detailScroll = 0;
+  let renderedPath;
+  const preview = {
+    ...data, records: lineRecords.map(item => ({ ...item })), trash: trashRecords.map(item => ({ ...item })),
+  };
   const ctx = {
-    ...data, day, quickProject: data.logs[0].project, extraProjects: [],
-    records: lineRecords.map(item => ({ ...item })), trash: trashRecords.map(item => ({ ...item })),
+    ...preview, day, quickProject: '', extraProjects: [], uploads: [],
     offline: state === 'offline', error: state === 'error', filterOpen: new Set(),
     dirty: false, photos: [], dateDisclosure: false,
     ...locationState(),
     go, render, toast, modal, closeModal, closeDetail, setReadOnly, notice: () => banner(ctx),
   };
 
+  ctx.live = createLive(ctx, app);
+
   function updateRoute() {
+    const oldPath = ctx.path;
     Object.assign(ctx, locationState());
+    if (oldPath !== ctx.path && ctx.path === '/p/today') ctx.quickProject = '';
+    if (ctx.path !== '/l/new' || !ctx.params.has('edit')) ctx.previewEdit = null;
     ctx.space = workspaces[ctx.path.split('/')[1]] ? ctx.path.split('/')[1] : '';
     ctx.standalone = ['/p/report', '/l/print'].includes(ctx.path) && ctx.params.get('view') === 'print';
-    if (ctx.path !== '/l/new') return;
-    const existing = ctx.records.find(item => item.id === Number(ctx.params.get('edit')));
+    if (ctx.path !== '/l/new' || liveRoute(ctx)) return;
+    const existing = ctx.previewEdit ?? preview.records.find(item => item.id === Number(ctx.params.get('edit')));
     ctx.photos = existing ? [...existing.photos] : ctx.params.has('copy') ? [] : ['現場照片'];
     ctx.dateDisclosure = false;
   }
 
   function setReadOnly() {
-    if (!ctx.offline) return;
+    const connected = liveRoute(ctx);
+    const writable = connected ? ctx.live.canWrite() : !ctx.offline;
     app.querySelectorAll('[data-write]').forEach(control => {
       if (control instanceof HTMLAnchorElement) {
-        control.removeAttribute('href');
-        control.setAttribute('aria-disabled', 'true');
-      } else control.disabled = true;
-      control.title = '離線唯讀，寫入功能已停用';
+        if (!writable) {
+          control.dataset.writeHref ??= control.getAttribute('href') ?? '';
+          control.removeAttribute('href');
+          control.setAttribute('aria-disabled', 'true');
+        } else if (control.dataset.writeHref) {
+          control.setAttribute('href', control.dataset.writeHref);
+          control.removeAttribute('aria-disabled');
+        }
+      } else control.disabled = !writable;
+      control.title = (connected ? ctx.live.offline() : ctx.offline) ? '離線唯讀，寫入功能已停用' : '';
     });
+    const save = app.querySelector('[data-form="record"] button[type="submit"]');
+    if (connected && save) {
+      save.disabled = !writable || ctx.uploads.some(photo => photo.state !== 'ready');
+      const uploading = ctx.uploads.some(photo => photo.state === 'pending');
+      for (const input of save.form.querySelectorAll('input[type="file"]')) input.disabled = !writable || uploading;
+    }
+    ctx.live.updateBusy();
   }
 
   function syncDetail() {
@@ -172,26 +214,51 @@ function start() {
     }
   }
 
-  function render({ top = false, focus = '', keepDetailScroll = true } = {}) {
+  function render({ top = false, focus = '', keepDetailScroll = true, resetForm = false } = {}) {
     const currentDetail = app.querySelector('#record-detail');
     if (currentDetail && keepDetailScroll) detailScroll = currentDetail.scrollTop;
+    const form = app.querySelector('[data-form="quick"], [data-form="record"]');
+    const saveDraft = !resetForm && renderedPath === ctx.path && !top && form;
+    const draft = saveDraft ? [...form.elements].filter(field => field.name && field.type !== 'file' &&
+      !['code', 'material', 'project'].includes(field.name)).map(field => [field.name, field.value]) : [];
     closeModal(false);
+    releasePhotos(app);
+    Object.assign(ctx, preview, liveRoute(ctx) ? ctx.live.view() : { projects: undefined, equipmentMap: undefined });
+    if (ctx.path === '/p/today' && !ctx.quickProject) {
+      ctx.quickProject = ctx.projects[0] ?? ctx.logs[0]?.project ?? ctx.todos[0]?.project ?? '';
+    }
     app.className = ctx.space ? 'theme-' + ctx.space : '';
-    const content = routeTable[ctx.path](ctx);
-    app.innerHTML = (ctx.space ? shell(ctx, content) : marker + content) + '<dialog id="modal" aria-labelledby="modal-title"></dialog>';
+    const content = liveRoute(ctx) && !ctx.live.snapshot ? heading({
+      '/p/today': '今天', '/l/new': '新增紀錄', '/l/records': '紀錄',
+    }[ctx.path]) : routeTable[ctx.path](ctx);
+    app.innerHTML = (ctx.space ? shell(ctx, content) : marker(ctx) + content) + '<dialog id="modal" aria-labelledby="modal-title"></dialog>';
+    renderedPath = ctx.path;
+    const nextForm = app.querySelector('[data-form="quick"], [data-form="record"]');
+    for (const [name, value] of draft) {
+      if (nextForm?.elements[name]) nextForm.elements[name].value = value;
+    }
+    if (draft.length && nextForm?.dataset.form === 'record') {
+      lineInput(ctx, nextForm.elements.date, 'change');
+      lineInput(ctx, nextForm.elements.equipment, 'change');
+      lineInput(ctx, nextForm.elements.category, 'change');
+    }
     setReadOnly();
     syncDetail();
+    ctx.live.afterRender();
+    const gallery = app.querySelector('#live-gallery');
+    if (gallery) void loadThumbnails(ctx, gallery);
     const detail = app.querySelector('#record-detail');
     if (detail) detail.scrollTop = detailScroll;
     if (top) scrollTo(0, 0);
     if (focus) app.querySelector(focus)?.focus({ preventScroll: true });
-    document.title = (app.querySelector('h1')?.textContent || '工作日誌') + '｜預覽';
+    document.title = (app.querySelector('h1')?.textContent || '工作日誌') + (liveRoute(ctx) ? '｜TEST' : '｜預覽');
   }
 
   function closeModal(restoreFocus = true) {
     const dialog = app.querySelector('#modal');
     if (!dialog?.open) return;
     dialog.close();
+    releasePhotos(dialog);
     if (restoreFocus && modalTrigger?.isConnected) modalTrigger.focus({ preventScroll: true });
   }
 
@@ -221,8 +288,21 @@ function start() {
   }
 
   function mayLeave() {
+    if (liveRoute(ctx) && ctx.live.busy) return false;
     return !ctx.dirty || window.confirm(ctx.path === '/l/new' ?
-      '有未儲存的內容。離開時會放棄已上傳的示意照片，確定離開？' : '設備對照有未儲存的修改，確定離開？');
+      (liveRoute(ctx) ? '有未儲存的內容。離開時會清除本次上傳的照片，確定離開？'
+        : '有未儲存的內容，確定離開？') : '設備對照有未儲存的修改，確定離開？');
+  }
+
+  function leaveForm(nextHash) {
+    if (ctx.path === '/l/new' && liveRoute(ctx)) {
+      const items = ctx.uploads;
+      ctx.uploads = [];
+      ctx.dateDisclosure = false;
+      discardPhotos(ctx, items);
+    }
+    const edit = classifyHash(nextHash).params?.get('edit');
+    if (edit && ctx.path === '/l/records') ctx.previewEdit = ctx.records.find(record => record.id === Number(edit));
   }
 
   function routeChanged(oldPath, oldOpen, focus = '') {
@@ -230,7 +310,7 @@ function start() {
     const sameDetail = ctx.path === oldPath && ctx.params.get('open') === oldOpen;
     if (!sameDetail) detailScroll = 0;
     const target = focus || (ctx.params.has('open') ? '#record-detail' : ctx.path !== oldPath ? '#main' : '');
-    render({ top: ctx.path !== oldPath, focus: target, keepDetailScroll: sameDetail });
+    render({ top: ctx.path !== oldPath, focus: target, keepDetailScroll: sameDetail, resetForm: ctx.path === '/l/new' });
   }
 
   function go(hash, { replace = false, redraw = true, detail = false, focus = '' } = {}) {
@@ -239,6 +319,7 @@ function start() {
       return;
     }
     if (!mayLeave()) return;
+    leaveForm(hash);
     const oldPath = ctx.path;
     const oldOpen = ctx.params.get('open');
     ctx.dirty = false;
@@ -268,6 +349,11 @@ function start() {
       history.pushState({}, '', renderedHash);
       return;
     }
+    if (classifyHash(location.hash).kind === 'enroll') {
+      void ctx.live.enroll(location.hash);
+      return;
+    }
+    leaveForm(location.hash);
     const oldPath = ctx.path;
     const oldOpen = ctx.params.get('open');
     ctx.dirty = false;
@@ -297,7 +383,7 @@ function start() {
       const columns = isPersonal ? '精簡版欄位與條件格式' : '8 欄與條件格式';
       closeModal();
       toast('匯出 Excel · ' + columns + '示意');
-    } else if (action === 'enroll-demo') toast('裝置註冊完成 · 示意');
+    } else if (action === 'live-refresh') void ctx.live.refresh();
     else if (ctx.space === 'p') personalAction(ctx, action, value);
     else if (ctx.space === 'l') lineAction(ctx, action, value);
   }
@@ -341,7 +427,7 @@ function start() {
   }, true);
   app.addEventListener('submit', event => {
     event.preventDefault();
-    if (ctx.offline) return;
+    if (liveRoute(ctx) ? !ctx.live.canWrite() : ctx.offline) return;
     if (ctx.space === 'p') personalSubmit(ctx, event.target);
     if (ctx.space === 'l') lineSubmit(ctx, event.target);
   });
@@ -380,11 +466,35 @@ function start() {
     event.returnValue = '';
   });
   addEventListener('focus', refreshDay);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshDay(); });
+  addEventListener('storage', ctx.live.syncRegistration);
+  addEventListener('online', () => { render(); ctx.live.connect({ refreshNow: true }); });
+  addEventListener('offline', () => render());
+  addEventListener('pagehide', () => {
+    if (ctx.path === '/l/new' && liveRoute(ctx) && !ctx.live.busy) {
+      const items = ctx.uploads;
+      ctx.uploads = [];
+      ctx.dirty = false;
+      discardPhotos(ctx, items, true);
+    }
+  });
+  addEventListener('pageshow', event => {
+    if (event.persisted && liveRoute(ctx) && ctx.path === '/l/new' && !ctx.uploads.length) render({ resetForm: true });
+  });
+  app.addEventListener('close', event => releasePhotos(event.target), true);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) void ctx.live.flush();
+    else {
+      refreshDay();
+      ctx.live.connect();
+    }
+  });
   narrow.addEventListener('change', syncDetail);
+  ctx.live.recoverUploads();
   updateRoute();
   if (ctx.space) writePref('workspace', ctx.space);
   render({ focus: ctx.params.has('open') ? '#record-detail' : '' });
+  if (classifyHash(location.hash).kind === 'enroll') void ctx.live.enroll(location.hash);
+  ctx.live.connect();
 }
 
 if (typeof document !== 'undefined') start();

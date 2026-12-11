@@ -180,9 +180,13 @@ function writeText_(store, { dir, name, path, file }, text) {
 }
 
 function production_(store) {
-  const target = workspaceFile_(store, 'production');
+  return diaryWorkspace_(store, 'production');
+}
+
+function diaryWorkspace_(store, workspace) {
+  const target = workspaceFile_(store, workspace);
   const { text, rev } = raw_(store, target.file);
-  return { target, rev, data: workspaceData_(text, 'production', 'CORRUPT', true) };
+  return { target, rev, data: workspaceData_(text, workspace, 'CORRUPT', true) };
 }
 
 
@@ -193,6 +197,8 @@ function workspaceData_(text, workspace, code, allowBom = false) {
     || (workspace === 'production' && data.equipmentMap !== undefined && !Array.isArray(data.equipmentMap))) {
     fail_(code, '資料結構不合法');
   }
+  if (workspace === 'personal' && ![...data.todos, ...data.logs].every(item =>
+    isObject_(item) && Number.isSafeInteger(item.id) && item.id > 0)) fail_(code, '個人資料結構不合法');
   if (workspace === 'production' && !data.records.every(record => isObject_(record)
     && Number.isSafeInteger(record.id) && record.id > 0 && photoDate_(record.date)
     && (record.photos == null || (Array.isArray(record.photos)
@@ -390,6 +396,7 @@ function doPost(event) {
     const props = properties_();
     let data;
     if (request.action === 'enroll') {
+      if (request.preview === true) requireTest_(props);
       data = withLock_(timing, () => enroll_(props, request, Date.now()));
     } else {
       const authStarted = Date.now();
@@ -417,7 +424,13 @@ function doPost(event) {
   return ContentService.createTextOutput(JSON.stringify({ ...response, timing })).setMimeType(ContentService.MimeType.JSON);
 }
 
+function requireTest_(props) {
+  if (props.getProperty('ENV') !== 'TEST') fail_('BAD_REQUEST', '驗證用 API 限 TEST 使用');
+}
+
 function dispatch_(props, timing, request, auth) {
+  if (request.preview === true || ['addLog', 'setTodoStatus', 'addRecord', 'setRecordStatus',
+    'logMetrics', 'readMetrics'].includes(request.action)) requireTest_(props);
   switch (request.action) {
     case 'ping': return {};
     case 'listDevices': return listDevices_(props).map(({ device }) => publicDevice_(device));
@@ -433,7 +446,9 @@ function dispatch_(props, timing, request, auth) {
     case 'bootstrap':
     case 'readRaw':
     case 'getPhotos':
+    case 'readMetrics':
       return driveAction_(store_(props, timing), request, auth);
+    case 'logMetrics': return logMetrics_(store_(props, timing), request);
     case 'orphanScan':
       if (typeof request.dryRun !== 'boolean') fail_('BAD_REQUEST', '請指定 dryRun');
       if (request.dryRun) return orphanScan_(store_(props, timing), true);
@@ -441,6 +456,10 @@ function dispatch_(props, timing, request, auth) {
     case 'writeRaw':
     case 'seed':
     case 'appendTestRecord':
+    case 'addLog':
+    case 'setTodoStatus':
+    case 'addRecord':
+    case 'setRecordStatus':
     case 'uploadPhoto':
     case 'deletePhoto':
     case 'moveDate':
@@ -487,12 +506,18 @@ function driveAction_(store, request, auth, prepared) {
       return { rev: prepared };
     }
     case 'appendTestRecord': return appendRecord_(store, request, auth.device.deviceId);
-    case 'uploadPhoto': return uploadPhoto_(store, prepared);
+    case 'addLog':
+    case 'setTodoStatus':
+    case 'addRecord':
+    case 'setRecordStatus':
+      return mutateDiary_(store, request, auth.device.deviceId);
+    case 'readMetrics': return readMetrics_(store, request.date);
+    case 'uploadPhoto': return uploadPhoto_(store, prepared, request.requestId, auth.device.deviceId);
     case 'getPhotos':
       if (Object.prototype.hasOwnProperty.call(request, 'fileId')) fail_('BAD_REQUEST', '請以日期與檔名讀取照片');
       return getPhotos_(store, request.items);
     case 'rebuildPhotoIndex': return rebuildPhotoIndex_(store);
-    case 'deletePhoto': return withPhotoIndexWrite_(store, (indexForDate, invalidate) => deletePhoto_(store, request, indexForDate, invalidate));
+    case 'deletePhoto': return withPhotoIndexWrite_(store, (indexForDate, invalidate) => deletePhoto_(store, request, indexForDate, invalidate, auth.device.deviceId));
     case 'orphanScan': return orphanScan_(store, request.dryRun, request.expectedCandidates);
     case 'moveDate': return withPhotoIndexWrite_(store, (indexForDate, invalidate) => moveDate_(store, request, indexForDate, invalidate));
     default: fail_('BAD_REQUEST', '不支援的 action');
@@ -540,14 +565,16 @@ function recoverAppend_(store) {
     || typeof pending.baseRev !== 'string' || typeof pending.rev !== 'string') {
     fail_('CORRUPT', '待完成寫入的結構不合法');
   }
-  const { rev } = production_(store);
+  const workspace = pending.workspace ?? 'production';
+  if (!['personal', 'production'].includes(workspace)) fail_('CORRUPT', '待完成寫入的工作區不合法');
+  const { rev } = diaryWorkspace_(store, workspace);
   if (rev === pending.rev) {
     finishAppend_(props, pending);
   } else if (rev === pending.baseRev) {
     // Drive never committed this write. A retry can submit the original payload again.
     props.deleteProperty(APPEND_PENDING);
   } else {
-    fail_('CORRUPT', '產線資料已被外部修改，無法恢復待完成的寫入');
+    fail_('CORRUPT', '資料已被外部修改，無法恢復待完成的寫入');
   }
 }
 
@@ -758,11 +785,17 @@ function scanPhotoFiles_(store, dir, date, kind, index) {
 }
 
 function scanPhotoDate_(store, date, index, fullDir, thumbDir) {
+  const previous = new Map();
   for (const key of Object.keys(index)) {
-    if (key.startsWith(date + '/')) delete index[key];
+    if (!key.startsWith(date + '/')) continue;
+    if (index[key].uploadKey) previous.set(key, index[key]);
+    delete index[key];
   }
   scanPhotoFiles_(store, fullDir, date, 'full', index);
   scanPhotoFiles_(store, thumbDir, date, 'thumb', index);
+  for (const [key, entry] of previous) {
+    if (index[key]?.full === entry.full) index[key].uploadKey = entry.uploadKey;
+  }
 }
 
 function scanPhotoIndex_(store, onlyMonth) {
@@ -873,6 +906,10 @@ function rebuildPhotoIndex_(store) {
       if (/^\d{6}$/.test(month) && !shards.has(month)) shards.set(month, {});
     }
     for (const [month, index] of shards) {
+      const previous = readPhotoIndex_(work, month, work.props.getProperty(PHOTO_INDEX_REV + month)) ?? {};
+      for (const [key, entry] of Object.entries(index)) {
+        if (previous[key]?.uploadKey && previous[key].full === entry.full) entry.uploadKey = previous[key].uploadKey;
+      }
       work.props.setProperty(PHOTO_INDEX_REV + month, work.rootId + ':dirty');
       savePhotoIndex_(work, month, index);
     }
@@ -957,12 +994,19 @@ function recoverUploadIds_(token, uploadId, folders) {
   return JSON.parse(response.getContentText()).files.map(({ id }) => uploadedPhotoId_(id));
 }
 
-function uploadPhoto_(store, { name, date, full, thumb }) {
+function uploadPhoto_(store, { name, date, full, thumb }, requestId, deviceId) {
+  const key = requestId === undefined ? null : requestKey_(deviceId, checkedRequestId_(requestId));
   const uploaded = new Set();
   let indexMayContainUpload = false;
   try {
     return withPhotoIndexWrite_(store, (indexForDate, invalidate) => {
       const index = indexForDate(date);
+      if (key) {
+        const receipt = readPropertyJson_(store.props.getProperty(key));
+        if (receipt?.result?.cancelled) fail_('CONFLICT', '這張照片已放棄');
+        const previous = indexedUpload_(index, date, key);
+        if (previous) return { date, name: previous };
+      }
       const scanDate = !indexedPhotoDay_(index, date);
       const folders = photoUploadFolders_(store, date, scanDate);
       if (scanDate) indexWork_(store, work => scanPhotoDate_(work, date, index, folders[0].folder, folders[1].folder));
@@ -1013,6 +1057,7 @@ function uploadPhoto_(store, { name, date, full, thumb }) {
       invalidate(date);
       indexMayContainUpload = true;
       index[photoKey_(date, finalName)] = { full: ids[0], thumb: ids[1], createdAt: Date.now() };
+      if (key) index[photoKey_(date, finalName)].uploadKey = key;
       return { date, name: finalName };
     }, photoMonth_(date));
   } catch (error) {
@@ -1154,17 +1199,33 @@ function trashPair_(store, full, thumb) {
   }
 }
 
-function deletePhoto_(store, request, indexForDate, invalidate) {
+function indexedUpload_(index, date, key) {
+  const previous = Object.entries(index).find(([path, entry]) => path.startsWith(date + '/') && entry.uploadKey === key);
+  return previous?.[0].slice(9);
+}
+
+function deletePhoto_(store, request, indexForDate, invalidate, deviceId) {
   const date = checkedPhoto_(request.date, request.name);
   recoverAppend_(store);
   const { data } = production_(store);
-  if (photoReferences_(data.records).has(date + '/' + request.name)) fail_('CONFLICT', '紀錄仍參照這張照片');
-  const full = required_(photoFile_(store, date, request.name, 'full'));
-  const thumb = photoFile_(store, date, request.name, 'thumb');
+  const references = photoReferences_(data.records);
   const index = indexForDate(date);
+  let name = request.name;
+  if (request.uploadRequestId !== undefined) {
+    checkedRequestId_(request.requestId);
+    const key = requestKey_(deviceId, checkedRequestId_(request.uploadRequestId));
+    name = indexedUpload_(index, date, key);
+    if (name && references.has(photoKey_(date, name))) fail_('CONFLICT', '紀錄仍參照這張照片');
+    // A cancellation can reach the server before the in-flight upload.
+    saveRequestResult_(store.props, key, { at: Date.now(), result: { id: 0, cancelled: true } });
+    if (!name) return { deleted: true };
+  }
+  if (references.has(photoKey_(date, name))) fail_('CONFLICT', '紀錄仍參照這張照片');
+  const full = required_(photoFile_(store, date, name, 'full'));
+  const thumb = photoFile_(store, date, name, 'thumb');
   invalidate(date);
   trashPair_(store, full, thumb);
-  delete index[photoKey_(date, request.name)];
+  delete index[photoKey_(date, name)];
   return { deleted: true };
 }
 

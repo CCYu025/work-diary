@@ -190,6 +190,17 @@ export function createFakes() {
       },
     },
     LockService: {
+      getUserLock() {
+        return {
+          tryLock() {
+            record('metrics-lock', 'tryLock');
+            if (state.metricsLocked) return false;
+            state.metricsLocked = true;
+            return true;
+          },
+          releaseLock() { state.metricsLocked = false; },
+        };
+      },
       getScriptLock() {
         return {
           tryLock(ms) {
@@ -275,7 +286,7 @@ export function createFakes() {
 
 export function loadGas(services = {}, withMain = false) {
   const context = vm.createContext(services);
-  for (const name of withMain ? ['lib.js', 'main.js'] : ['lib.js']) {
+  for (const name of withMain ? ['lib.js', 'validate.js', 'diary.js', 'metrics.js', 'main.js'] : ['lib.js']) {
     const source = readFileSync(new URL(name, import.meta.url), 'utf8');
     new vm.Script(source, { filename: name }).runInContext(context);
   }

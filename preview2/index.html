@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; base-uri 'self'; form-action 'none'; object-src 'none'">
   <meta name="color-scheme" content="light dark">
   <title>工作日誌｜預覽</title>
   <link rel="icon" href="./mark.svg" type="image/svg+xml">
@@ -12,7 +12,7 @@
 </head>
 <body>
   <div id="app">
-    <span class="preview-mark">預覽 · 假資料</span>
+    <span class="preview-mark">此頁為預覽，資料不會儲存</span>
     <main class="fallback">
       <h1>工作日誌</h1>
       <p>如果預覽未載入，請重新整理頁面。這個預覽需透過靜態網站開啟。</p>
