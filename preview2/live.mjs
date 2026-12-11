@@ -35,7 +35,7 @@ export function parseBootstrap(data) {
 function parseRecord(record) {
   return {
     ...record, time: record.time ?? '', minutes: record.duration, handling: record.action ?? '',
-    cause: record.rootCause ?? '', photos: record.photos ?? [], updated: record.updatedAt ?? '',
+    cause: record.rootCause ?? '', photos: record.photos ?? [],
   };
 }
 

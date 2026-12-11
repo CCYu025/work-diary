@@ -28,6 +28,10 @@ export function shiftDay(date, days) {
   return dateKey(value);
 }
 
+export function weekStart(day) {
+  return shiftDay(day, -((asDate(day).getDay() + 6) % 7));
+}
+
 export function personalData(day) {
   const offset = days => shiftDay(day, days);
   const todos = [
@@ -37,7 +41,9 @@ export function personalData(day) {
     [4, projects[3], '整理本週交班注意事項', '未開始', day, '', ''],
     [5, projects[0], '完成 F3 模具保養與復歸確認', '完成', day, day, '已更新點檢表'],
     [6, projects[1], '安排舊版治具試作', '取消', offset(-3), '', '改用現行治具'],
-  ].map(([id, project, title, status, due, completed, note]) => ({ id, project, title, status, due, completed, note }));
+  ].map(([id, project, title, status, due, completed, note]) => (
+    { id, project, title, status, due, completed, note, created: offset(-7 + id) }
+  ));
   const logs = [
     [1, day, '14:00', '16:30', projects[1], '完成 G5 試模，記錄三組首件量測值。', '明天確認尺寸公差。'],
     [2, day, '08:00', '09:15', projects[0], '檢查 F3 冷卻水路，清潔接頭並確認流量。', ''],
@@ -70,7 +76,9 @@ const events = [
 const records = events.map(([id, date, time, shift, equipment, category, problem, minutes, severity, status, handling, cause, photos, repeats]) => ({
   id, date, time, shift, equipment, category: categories[category], problem, minutes,
   severity: severities[severity], status: statuses[status], handling, cause, photos, repeats,
-  updated: id === 12 ? '2026-12-11 08:40' : '',
+  productCode: equipmentMap[equipment]?.[0] || null,
+  materialCategory: equipmentMap[equipment]?.[1] || null,
+  updatedAt: id === 12 ? '2026-12-11T00:40:00.000Z' : null,
 }));
 
 const deletedIds = new Set([13, 14]);

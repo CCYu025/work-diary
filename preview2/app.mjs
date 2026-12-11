@@ -1,4 +1,4 @@
-﻿import { dateKey, lineRecords, personalData, trashRecords } from './data.mjs';
+﻿import { dateKey, equipmentMap, lineRecords, personalData, trashRecords } from './data.mjs';
 import { button, escape, heading, icon, link, readPref, url, writePref } from './ui.mjs';
 import { overdueCount, personalAction, personalInput, personalSubmit, personalViews } from './personal.mjs';
 import { lineAction, lineInput, lineSubmit, lineViews } from './line.mjs';
@@ -149,6 +149,7 @@ function start() {
   };
   const ctx = {
     ...preview, day, quickProject: '', extraProjects: [], uploads: [],
+    previewEquipmentMap: ['F3', 'F4', 'G5', 'G6', 'F7', 'F8'].map(name => [name, ...(equipmentMap[name] ?? ['', ''])]),
     offline: state === 'offline', error: state === 'error', filterOpen: new Set(),
     dirty: false, photos: [], dateDisclosure: false,
     ...locationState(),
@@ -166,7 +167,9 @@ function start() {
     ctx.standalone = ['/p/report', '/l/print'].includes(ctx.path) && ctx.params.get('view') === 'print';
     if (ctx.path !== '/l/new' || liveRoute(ctx)) return;
     const existing = ctx.previewEdit ?? preview.records.find(item => item.id === Number(ctx.params.get('edit')));
-    ctx.photos = existing ? [...existing.photos] : ctx.params.has('copy') ? [] : ['現場照片'];
+    ctx.photos = (existing?.photos ?? []).map(name => ({
+      state: 'existing', caption: existing.photoCaptions?.[name] ?? (ctx.previewEdit ? '' : name),
+    }));
     ctx.dateDisclosure = false;
   }
 
@@ -215,12 +218,12 @@ function start() {
   }
 
   function render({ top = false, focus = '', keepDetailScroll = true, resetForm = false } = {}) {
-    const currentDetail = app.querySelector('#record-detail');
+    const currentDetail = app.querySelector('#record-detail-body');
     if (currentDetail && keepDetailScroll) detailScroll = currentDetail.scrollTop;
     const form = app.querySelector('[data-form="quick"], [data-form="record"]');
     const saveDraft = !resetForm && renderedPath === ctx.path && !top && form;
     const draft = saveDraft ? [...form.elements].filter(field => field.name && field.type !== 'file' &&
-      !['code', 'material', 'project'].includes(field.name)).map(field => [field.name, field.value]) : [];
+      field.name !== 'project').map(field => [field.name, field.value]) : [];
     closeModal(false);
     releasePhotos(app);
     Object.assign(ctx, preview, liveRoute(ctx) ? ctx.live.view() : { projects: undefined, equipmentMap: undefined });
@@ -247,7 +250,7 @@ function start() {
     ctx.live.afterRender();
     const gallery = app.querySelector('#live-gallery');
     if (gallery) void loadThumbnails(ctx, gallery);
-    const detail = app.querySelector('#record-detail');
+    const detail = app.querySelector('#record-detail-body');
     if (detail) detail.scrollTop = detailScroll;
     if (top) scrollTo(0, 0);
     if (focus) app.querySelector(focus)?.focus({ preventScroll: true });
@@ -295,6 +298,7 @@ function start() {
   }
 
   function leaveForm(nextHash) {
+    if (ctx.path === '/l/equipment') ctx.equipmentDraft = null;
     if (ctx.path === '/l/new' && liveRoute(ctx)) {
       const items = ctx.uploads;
       ctx.uploads = [];

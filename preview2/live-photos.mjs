@@ -1,6 +1,7 @@
 import { fitSize, newRunId } from '../spike/web/lib.mjs';
 import { cachedImages, compressImage, fromBase64, saveImages, toBase64 } from '../spike/web/photos.mjs';
 import { errorMessage } from './live.mjs';
+import { hasNewPhotos } from './line-rules.mjs';
 import { button, escape, field, input, photo } from './ui.mjs';
 
 export function uploadedPhotoFields(ctx) {
@@ -48,9 +49,20 @@ export function updateUploadFields(ctx) {
   const form = document.querySelector('[data-form="record"]');
   if (!form) return;
   form.querySelector('#form-photos').innerHTML = uploadedPhotoFields(ctx);
-  form.elements.date.readOnly = ctx.uploads.length > 0;
-  form.querySelector('#date-lock').hidden = !ctx.uploads.length;
+  const locked = hasNewPhotos(ctx.uploads);
+  form.elements.date.readOnly = locked;
+  form.querySelector('#date-lock').hidden = !locked;
   ctx.setReadOnly();
+}
+
+export function retryPhoto(ctx, item, date) {
+  if (!item || item.state !== 'failed') return;
+  if (item.date !== date) {
+    void ctx.live.discard([{ ...item }]);
+    Object.assign(item, { date, requestId: newRunId(), sent: false });
+    if (item.payload) Object.assign(item.payload, { date, requestId: item.requestId });
+  }
+  return uploadPhoto(ctx, item);
 }
 
 export async function uploadPhoto(ctx, item) {
